@@ -38,8 +38,7 @@ From the diff: components → routes/pages that render them (grep the router, im
 Output: `screen · route · changed components · acceptance criteria that touch it`.
 
 ### 3 · Drive the screens
-Save `loginUrl` to `<runDir>/design-audit/login-url.txt`. Brief the `browser` agent with that path, each
-screen and each criterion's flow. Use a 1440x900 viewport.
+When the caller passed a `loginUrl`, save it to `<runDir>/design-audit/login-url.txt`; otherwise skip the save. `<runDir>` is the caller's run folder; a standalone run uses `<repo>/.workflow/<YYYY-MM-DD>-design-audit/`. Brief the `browser` agent with that path (if saved), each screen and each criterion's flow. Use a 1440x900 viewport. Delete `login-url.txt` when the audit ends; it can hold a sign-in token.
 - States: at most three per screen. Capture the screen at rest first, then whichever of these the
   diff touches: the main decision point, the final screen of the flow, an error state, empty,
   loading, success.
@@ -64,8 +63,7 @@ Under forge, return exactly forge's reviewer shape `{verdict, score, findings:[{
                   "screenshot": "design-audit/…png", "lens": "heuristics|gestalt|content|friction" } ],
   "screens": [ { "screen": "", "route": "", "criteria_checked": 0, "criteria_passed": 0 } ] }
 ```
-Severity guide: a criterion that can't be completed → CRITICAL; destructive action without
-confirmation or an error with no recovery → HIGH; unclear labels/grouping → MEDIUM; polish → LOW.
+Severity guide: a criterion that can't be completed or a destructive action without confirmation → CRITICAL; an error with no recovery → HIGH; unclear labels/grouping → MEDIUM; polish → LOW.
 Standalone: publish a short Artifact with the screenshots inline (data URIs) and the findings.
 
 ## Don't

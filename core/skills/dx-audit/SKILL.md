@@ -25,7 +25,7 @@ with these lines, then its steps:
 - `Adds to standalone output: <field names, or none>`
 
 Run each at the step it names, and skip it when its inputs are missing; say what was skipped.
-With no extend files, say "no measurements ran". Fields an extend file adds appear only in
+With no extend files, say "no extend steps ran". Fields an extend file adds appear only in
 standalone output; the forge output shape below never changes.
 
 ### 2 · Map the touched endpoints
