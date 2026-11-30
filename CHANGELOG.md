@@ -4,6 +4,10 @@ One line per instruction change. A change adds its lines under today's `## YYYY-
 heading, creating it at the top if missing. Each line reads `- <paths or area>: <reason in one sentence>`.
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
+## 2026-11-30
+- core/skills/design-audit: add the design-audit skill to core, generalized from a private layer, with five behavioural-psychology checks, duplicate checks merged and a `references/extend-*.md` extension point.
+- core/skills/dx-audit: add the generic dx-audit skill to core with repeat-safe request, rate-limit and deprecation checks, duplicate checks merged and a `references/extend-*.md` extension point for layer-specific measurement steps.
+
 ## 2026-11-24
 - core/skills/forge/SKILL.md, core/skills/forge/references/build-lane.md, core/agents/triage.md: a confirmed LOW review finding from a non-security reviewer no longer enters the fix loop and is listed as a follow-up unless triage raises it to MEDIUM, because LOW items were 91 of the 129 items the fix decider handled in a project's last 10 forge runs, where fix rounds took 28% of agent time (user request 2026-11-24).
 
