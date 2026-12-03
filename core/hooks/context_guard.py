@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit/PostToolUse hook: one non-blocking notice at 280k.
+"""UserPromptSubmit/PostToolUse hook: one non-blocking notice at 400k.
 
-The main session gets a single notice when usage first passes 280k tokens. Nothing is
+The main session gets a single notice when usage first passes 400k tokens. Nothing is
 blocked.
 
 As a PreToolUse hook, registered in the implementer agent frontmatter, it
@@ -21,7 +21,7 @@ import shlex
 import sys
 import time
 
-BAND_280K = 280_000
+BAND_400K = 400_000
 RESET_BELOW = 120_000
 IMPL_SOFT_AT = 250_000
 IMPL_HARD_AT = 300_000
@@ -31,7 +31,7 @@ STATE_DIR = os.environ.get("CONTEXT_GUARD_STATE_DIR") or os.path.expanduser(
 )
 
 NOTICE = (
-    "Context guard: ~{n}k tokens. This session is past 280k and a handoff is one command away: "
+    "Context guard: ~{n}k tokens. This session is past 400k and a handoff is one command away: "
     "rewrite STATE.md, then run "
     "`{python} ~/.claude/scripts/handoff.py <STATE.md> <new-session-name> --transcript {transcript}` "
     "as one bare Bash call (a redirect, pipe, `;` or `cd` prefix keeps it inside the Bash sandbox, where it fails), "
@@ -253,11 +253,11 @@ def main() -> int:
         except OSError:
             return 0
 
-    if measure >= BAND_280K and state["band"] < BAND_280K:
+    if measure >= BAND_400K and state["band"] < BAND_400K:
         if not os.path.exists(state_path):
             prune_stale_state()
         try:
-            save_state(state_path, BAND_280K, state["blocked"])
+            save_state(state_path, BAND_400K, state["blocked"])
         except OSError:
             return 0
         emit_hook_context(

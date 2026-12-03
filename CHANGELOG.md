@@ -4,6 +4,10 @@ One line per instruction change. A change adds its lines under today's `## YYYY-
 heading, creating it at the top if missing. Each line reads `- <paths or area>: <reason in one sentence>`.
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
+## 2026-12-03
+- core/hooks/context_guard.py: the handoff notice moves from 280k to 400k tokens, because Claude Code 2.1.335 lets a session grow to 400k before its new default compaction (user request 2026-12-03).
+- core/settings.fragment.json: `autoCompactEnabled` and `idleCompaction` default to false, so a long session hands off at 400k instead of being compacted (user request 2026-12-03).
+
 ## 2026-11-30
 - core/skills/design-audit: add the design-audit skill to core, generalized from a private layer, with five behavioural-psychology checks, duplicate checks merged and a `references/extend-*.md` extension point.
 - core/skills/dx-audit: add the generic dx-audit skill to core with repeat-safe request, rate-limit and deprecation checks, duplicate checks merged and a `references/extend-*.md` extension point for layer-specific measurement steps.
