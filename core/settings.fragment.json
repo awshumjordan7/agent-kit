@@ -121,5 +121,7 @@
   "enableWorkflows": true,
   "skipWorkflowUsageWarning": true,
   "theme": "dark-ansi",
-  "switchModelsOnFlag": false
+  "switchModelsOnFlag": false,
+  "autoCompactEnabled": false,
+  "idleCompaction": false
 }
