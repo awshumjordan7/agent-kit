@@ -4,6 +4,9 @@ One line per instruction change. A change adds its lines under today's `## YYYY-
 heading, creating it at the top if missing. Each line reads `- <paths or area>: <reason in one sentence>`.
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
+## 2026-12-07
+- core/skills/forge/references/forge-core.js: the PR body's Follow-ups list keeps at most 3 behaviour-relevant items as plain sentences, because the full list of low findings was noise for reviewers (user request 2026-12-07).
+
 ## 2026-12-03
 - core/hooks/context_guard.py: the handoff notice moves from 280k to 400k tokens, because Claude Code 2.1.335 lets a session grow to 400k before its new default compaction (user request 2026-12-03).
 - core/settings.fragment.json: `autoCompactEnabled` and `idleCompaction` default to false, so a long session hands off at 400k instead of being compacted (user request 2026-12-03).
