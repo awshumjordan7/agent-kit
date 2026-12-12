@@ -66,12 +66,13 @@ review moved to the astra model 2026-09-04).
 ## Expected cost
 
 With inputs inline and the Codex `review` budget (`maxToolCalls` 150, `maxToolOutputKB` 300),
-a code review on gpt-6.1-sol at xhigh effort is mostly cached input. Compare each run's
-`CODEX_OK` line against these before starting the next repo of a multi-repo feature.
-One measured plan review (2026-11-09, gpt-6.1-sol at xhigh): 9 tool calls, 94,944 input tokens of which 45,952 were cached, and 11,987 output tokens.
+compare each run's `CODEX_OK` line against these measurements before starting the next repo of a
+multi-repo feature.
+One plan review measured on 2026-11-09, when the model was gpt-6.1-sol at xhigh: 9 tool calls, 94,944 input tokens of which 45,952 were cached, and 11,987 output tokens.
+One code review of a six-file diff measured on 2026-12-11 on gpt-6.3-astra at xhigh: 7 tool calls, 125,093 input tokens of which 117,504 were cached, and 1,593 output tokens.
 
 The Claude general reviewer runs in parallel with the Codex reviewer and reads the diff file in
-bounded ranges. gpt-6.1-sol pricing is not recorded in the local model cache; check the Codex
+bounded ranges. Codex model pricing is not recorded in the local model cache; check the Codex
 dashboard before comparing dollars.
 
 ## What the Codex CLI gives us (0.154.0)

@@ -1,4 +1,4 @@
-model = "gpt-6-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "xhigh"
 personality = "pragmatic"
 project_doc_max_bytes = 131072
