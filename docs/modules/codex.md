@@ -2,7 +2,7 @@
 
 Disabled by default. Installs the Codex collaboration contract and configuration under `~/.codex`. Forge review and
 plan review run through Codex when their role's provider is `codex`; implementation always uses the `implementer` agent.
-Enabling the module sets the `roles.plan-review` provider to `codex`, which runs on `gpt-6.1-sol` at xhigh effort from
+Enabling the module sets the `roles.plan-review` provider to `codex`, which runs on `gpt-6.3-astra` at xhigh effort from
 `codex.roles.plan-review`. Without it plan review uses provider `claude` and runs as the `reviewer` agent, on Fable at high.
 
 Codex reads its global `AGENTS.md` only from `$CODEX_HOME` (default `~/.codex`). Install, update, and doctor's
