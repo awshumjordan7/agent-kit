@@ -4,6 +4,9 @@ One line per instruction change. A change adds its lines under today's `## YYYY-
 heading, creating it at the top if missing. Each line reads `- <paths or area>: <reason in one sentence>`.
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
+## 2026-12-14
+- core/hooks/context_guard.py: skips the 400k handoff notice for a session whose workflow-maxxing auto-handoff switch is off (flag file in the guard's state folder), and ignores payloads whose session id is not a plain id.
+
 ## 2026-12-11
 - core/profile.default.json, core/scripts/doctor.py, core/skills/forge/references (cost-controls.md), modules/codex, docs/modules/codex.md: Codex runs on gpt-6.3-astra at xhigh instead of gpt-6.1-sol (forge roles) and gpt-6-sol (Codex CLI default), and the model-name check is canonical on 6.3 (user request 2026-12-11).
 

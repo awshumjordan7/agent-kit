@@ -30,6 +30,16 @@ STATE_DIR = os.environ.get("CONTEXT_GUARD_STATE_DIR") or os.path.expanduser(
     "~/.claude/hooks/state/context-guard"
 )
 
+SESSION_ID_RE = re.compile(r"[0-9A-Za-z-]{1,128}")
+# Flag files written by workflow-maxxing when a session's auto-handoff switch is off.
+_STATE_DIR_OVERRIDE = os.environ.get("CONTEXT_GUARD_STATE_DIR") or ""
+AUTO_HANDOFF_DIR = os.path.join(
+    _STATE_DIR_OVERRIDE
+    if os.path.isabs(_STATE_DIR_OVERRIDE)
+    else os.path.expanduser("~/.claude/hooks/state/context-guard"),
+    "auto-handoff",
+)
+
 NOTICE = (
     "Context guard: ~{n}k tokens. This session is past 400k and a handoff is one command away: "
     "rewrite STATE.md, then run "
@@ -141,6 +151,17 @@ def prune_stale_state(max_age_days=14):
             continue
 
 
+def auto_handoff_off(session_id: str) -> bool:
+    """True only when the session's flag file is a JSON object with autoHandoff == false."""
+    path = os.path.join(AUTO_HANDOFF_DIR, f"{session_id}.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            flag = json.load(f)
+    except (OSError, ValueError, RecursionError, TypeError):
+        return False
+    return isinstance(flag, dict) and flag.get("autoHandoff") is False
+
+
 def emit_hook_context(event_name, message):
     print(
         json.dumps(
@@ -215,6 +236,10 @@ def main() -> int:
     if not isinstance(payload, dict):
         return 0
 
+    session_id = payload.get("session_id")
+    if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
+        return 0
+
     if payload.get("hook_event_name") == "PreToolUse":
         if not payload.get("agent_id"):
             return 0
@@ -228,10 +253,6 @@ def main() -> int:
 
     transcript_path = payload.get("transcript_path")
     if not transcript_path or not os.path.isfile(transcript_path):
-        return 0
-
-    session_id = payload.get("session_id")
-    if not session_id:
         return 0
 
     event_name = payload.get("hook_event_name")
@@ -254,6 +275,8 @@ def main() -> int:
             return 0
 
     if measure >= BAND_400K and state["band"] < BAND_400K:
+        if auto_handoff_off(session_id):
+            return 0
         if not os.path.exists(state_path):
             prune_stale_state()
         try:
