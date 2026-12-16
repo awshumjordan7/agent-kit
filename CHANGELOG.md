@@ -5,6 +5,8 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
 ## 2026-12-16
+- core/skills/forge/scripts/codex-exec.sh: code reviews paste up to 1,200,000 characters of the diff inline (was 160,000); a longer diff is still cut at that limit.
+- core/skills/forge/scripts/gate.sh: a Python file under `tests/` not named like a pytest test module (conftest.py, fakes) now runs its tests folder instead of being passed alone to pytest, which collected nothing.
 - core/skills/forge/scripts/build-plan-review-prompt.sh: a bare filename that matches several repo files resolves to the one the plan or recon names by full path, and names that stay ambiguous get their own `Ambiguous:` line.
 - core/skills/forge (SKILL.md, references/codex-wrapper.md): a `--unit` build warns about a stale `plan-review-prompt.md`, and callers send the printed `PLAN_REVIEW_PROMPT` path.
 - core/skills/forge/scripts/codex-exec.sh: a ChatGPT usage limit now exits 80 `CODEX_USAGE_LIMIT` with its reset time.
