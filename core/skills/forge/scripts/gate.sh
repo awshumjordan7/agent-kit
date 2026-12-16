@@ -290,7 +290,23 @@ if mode == "none":
         "migrations": "",
         "testPathRules": [],
         "semgrep": False,
+        "format": "",
+        "formatExtensions": [],
     }
+format_command = entry.get("format", "")
+if not isinstance(format_command, str):
+    print(f"gate.sh: invalid format config for repository: {repo}", file=sys.stderr)
+    raise SystemExit(2)
+if format_command:
+    if "<paths>" not in format_command:
+        print(f"gate.sh: format command must contain <paths> for repository: {repo}", file=sys.stderr)
+        raise SystemExit(2)
+    format_extensions = entry.get("formatExtensions")
+    if not isinstance(format_extensions, list) or not format_extensions or not all(
+        isinstance(extension, str) and extension for extension in format_extensions
+    ):
+        print(f"gate.sh: format needs a non-empty formatExtensions list for repository: {repo}", file=sys.stderr)
+        raise SystemExit(2)
 env = entry.get("env", {})
 if not isinstance(env, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in env.items()):
     print(f"gate.sh: invalid env config for repository: {repo}", file=sys.stderr)
@@ -1341,11 +1357,27 @@ fi
 
 result_path="$run_dir/gate-$label.json"
 diff_path="$run_dir/gate-$label.diff"
+# Only a --no-stages --commit run formats: one that ran stages must commit what it checked.
+format_command=''
+format_extensions='[]'
+format_timeout=300
+if [[ $no_stages == true && -n $commit_message ]]; then
+  format_command=$(config_value format '') || die 'gate.sh: cannot read format config'
+  format_extensions=$(config_value formatExtensions '[]') || die 'gate.sh: cannot read formatExtensions config'
+  format_timeout=$(timeout_for format) || die 'gate.sh: cannot read format timeout'
+fi
+GATE_FORMAT_COMMAND=$format_command \
+GATE_FORMAT_EXTENSIONS=$format_extensions \
+GATE_FORMAT_PREFIX=$repo_command_prefix \
+GATE_FORMAT_TIMEOUT=$format_timeout \
+GATE_FORMAT_LOG="$run_dir/gate-$label-format.log" \
 python3 - "$repo" "$files_given" "$files_file" "$commands_file" "$results_file" "$result_path" "$diff_path" "$diff_exclude" "$commit_message" "$only_stages" "$gate_checkout" "$reuse_file" "$excluded_files_file" <<'PY'
 import fnmatch
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 
@@ -1546,6 +1578,64 @@ if not failures and commit_message:
         if not stage_files and not head_only_files and not dropped:
             commit_error = "no committable --files paths remain after safety filters"
     commit_paths = stage_files + head_only_files
+
+    # The repo's formatter rewrites eligible files in place before staging; a failure only warns.
+    format_command = os.environ.get("GATE_FORMAT_COMMAND", "")
+    if not commit_error and format_command:
+        format_extensions = {extension.lower() for extension in json.loads(os.environ["GATE_FORMAT_EXTENSIONS"])}
+        repo_real = os.path.realpath(repo)
+        eligible = []
+        for path in stage_files:
+            full = os.path.join(repo, path)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            if os.path.commonpath([repo_real, os.path.realpath(full)]) != repo_real:
+                continue
+            if os.path.splitext(path)[1].lower() in format_extensions:
+                eligible.append(path)
+        if eligible:
+            format_log = os.environ["GATE_FORMAT_LOG"]
+            format_timeout = int(os.environ["GATE_FORMAT_TIMEOUT"])
+            expanded = format_command.replace("<paths>", " ".join(shlex.quote(path) for path in eligible))
+            prefix = os.environ.get("GATE_FORMAT_PREFIX", "")
+            wrapped = f"{prefix} && {expanded}" if prefix else expanded
+            result["commands"].append(expanded)
+            format_status = None
+            format_error = ""
+            try:
+                with open(format_log, "wb") as log:
+                    process = subprocess.Popen(
+                        ["bash", "-c", wrapped],
+                        cwd=repo,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                    try:
+                        format_status = process.wait(timeout=format_timeout)
+                    except subprocess.TimeoutExpired:
+                        if hasattr(os, "killpg"):
+                            try:
+                                os.killpg(process.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        else:
+                            process.kill()
+                        process.wait()
+            except OSError as exc:
+                format_error = str(exc)
+            if format_error:
+                result["warnings"].append(
+                    {"tool": "format", "summary": f"format command could not run: {format_error}"}
+                )
+            elif format_status is None:
+                result["warnings"].append(
+                    {"tool": "format", "summary": f"format command timed out after {format_timeout} s; see {format_log}"}
+                )
+            elif format_status != 0:
+                result["warnings"].append(
+                    {"tool": "format", "summary": f"format command exited {format_status}; see {format_log}"}
+                )
 
     # -f stages a tracked file under an ignored folder; the filters above already skipped
     # untracked ignored paths. A folder entry gets no -f, which would stage the ignored files in it.

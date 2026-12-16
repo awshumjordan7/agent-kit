@@ -2104,6 +2104,9 @@ async function commitFiles(label, message, files) {
     await decide(`${label} dropped --files entries that match no file on disk, in the index, or in HEAD: ${commit.dropped.join(', ')}`)
   }
   if (result && Array.isArray(result.excludedFiles)) await decideExcluded(label, result.excludedFiles)
+  for (const warning of (result && Array.isArray(result.warnings) ? result.warnings : [])) {
+    if (warning && warning.tool === 'format') await decide(`${label} format step: ${warning.summary}`)
+  }
   if (commit && commit.sha) return { sha: commit.sha, empty: false, error: '' }
   const error = (commit && commit.error) || (result && (result.failures || [])[0] && result.failures[0].summary) || 'commit agent returned null'
   // Every entry dropped means the reported paths were wrong, so the uncommitted work must block the phase.
