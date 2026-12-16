@@ -57,7 +57,9 @@ Switch to a short plan when the code change still has to be worked out, and to t
 - **File tooling issues and suggestions at once.** When a tool, skill, hook, agent, forge step, or routing rule
   misbehaves, wastes calls, or blocks you, or you notice something that would improve the workflow, run
   `python3 ~/.claude/scripts/report_issue.py <bug|inconvenience|redundancy|cost|flag|suggestion> "<text>" [evidence-path]`.
-  A sub-agent also puts the entry's path in its final message.
+  It prints the entry's cite (`filed F-<n>.<h4>`), or `recorded as a recurrence of F-<n>.<h4>` when an open entry
+  already covers the issue; file again with `--new` when that entry is a different issue.
+  A sub-agent also puts the printed cite in its final message.
 - **Run-dir files stay short.** `decisions.md` entries are at most three lines in the form
   `[step] decision - reason`, with evidence as a file path, never inline dumps.
 - **Files named with "credential" stay unreadable.** A built-in deny rule blocks reading and editing them, so keep that word out of your own run-dir, scratch and capture file names.

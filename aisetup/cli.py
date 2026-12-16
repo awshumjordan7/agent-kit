@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -57,6 +58,8 @@ from aisetup.update import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # Set on the re-executed update so a core checkout that moves again cannot loop.
 REEXEC_ENV = "AGENT_KIT_UPDATE_REEXEC"
+INBOX_STEP_TIMEOUT = 30
+TOP15_MAX_AGE = 7 * 24 * 60 * 60
 
 
 def _path(value: str) -> Path:
@@ -246,6 +249,7 @@ def _install(args: argparse.Namespace) -> int:
         return 6
 
     print(f"Installed {len(result.files)} files into {args.home}")
+    _sync_inbox(args.home, profile)
     if result.backup:
         print(f"Backup: {result.backup}")
     for name in resolved.skipped_platforms:
@@ -359,8 +363,58 @@ def _update(args: argparse.Namespace) -> int:
     )
     if doctor.returncode:
         return doctor.returncode
+    _sync_inbox(args.home, profile)
     print(f"Updated {len(result.files)} files in {args.home}")
     return 0
+
+
+def _run_inbox_step(label: str, arguments: list[str], feedback: Path) -> bool:
+    command = [sys.executable, str(REPO_ROOT / "core/scripts/inbox_status.py"), *arguments]
+    env = {**os.environ, "FEEDBACK_DIR": str(feedback)}
+    try:
+        completed = subprocess.run(command, check=False, env=env, timeout=INBOX_STEP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"agent-kit: inbox {label} timed out after {INBOX_STEP_TIMEOUT}s; skipped")
+        return False
+    except OSError as error:
+        print(f"agent-kit: inbox {label} could not start: {error}")
+        return False
+    if completed.returncode:
+        print(f"agent-kit: inbox {label} failed (exit {completed.returncode})")
+        return False
+    return True
+
+
+def _top15_stale(top15: Path, status: Path) -> bool:
+    try:
+        written = top15.stat().st_mtime
+    except FileNotFoundError:
+        return True
+    if time.time() - written >= TOP15_MAX_AGE:
+        return True
+    try:
+        return status.stat().st_mtime > written
+    except FileNotFoundError:
+        return False
+
+
+def _sync_inbox(home: Path, profile: dict[str, Any]) -> None:
+    """Close inbox entries the installed CHANGELOG cites and refresh top15.md; best-effort."""
+    feedback = home / "feedback"
+    if not (feedback / "inbox.jsonl").is_file():
+        return
+    changelog = Path(profile["layers"]["core"]["path"]) / "CHANGELOG.md"
+    _run_inbox_step(
+        "sync-changelog", ["sync-changelog", "--changelog", str(changelog)], feedback
+    )
+    top15 = feedback / "top15.md"
+    try:
+        stale = _top15_stale(top15, feedback / "status.jsonl")
+    except OSError as error:
+        print(f"agent-kit: inbox list could not check {top15}: {error}")
+        return
+    if stale and _run_inbox_step("list", ["list", "--top", "15", "--out", str(top15)], feedback):
+        print(f"Inbox top 15: {top15}")
 
 
 def _reexec_update(args: argparse.Namespace, core_path: Path) -> None:
