@@ -44,6 +44,15 @@ LOG_HEADER = re.compile(r"^### (\S+) (\S+) (\S+) (\S+)(.*)$")
 RESEND_LABEL = re.compile(r"\(resend of ([^)\s]+)\)")
 ANSWERED_QUESTION = re.compile(r"^- \[answered[^\]]*\]\s*(.*?)(?:\s+->\s+.*)?$")
 NEXT_ENTRY_START = re.compile(r"^([0-9A-Za-z]+)[.)] ")
+# DONE counts only as a status tag: first word after the list marker, bracketed anywhere,
+# or ending the line after a dash. "when DONE, run X" is not a tag.
+DONE_TAG = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:(?:\d+|[A-Za-z])[.)]\s+)?[\[(*_`]*DONE(?![\w-])"
+    r"|[\[(]DONE[\])]"
+    r"|\s[-\u2013\u2014]\s*DONE[.)]?\s*$"
+)
+WT_VSOCK_ERRORS = ("UtilAcceptVsock", "accept4 failed")
+WT_RETRY_DELAY_SECONDS = 1
 SUPERSEDED_TAG = "(superseded by "
 SESSION_MODEL_PREFIX = "Session model:"
 SESSION_MODEL_LINE = re.compile(
@@ -248,9 +257,9 @@ def _open_in_app(
     return f"unexpected reply: {reply.decode(errors='replace').strip()}"
 
 
-def _open_windows_terminal_tab(
-    state_path: Path, session_name: str, cwd: Path, successor_args: list[str], distro: str
-) -> subprocess.CompletedProcess[str]:
+def _write_successor_script(
+    state_path: Path, session_name: str, cwd: Path, successor_args: list[str]
+) -> Path:
     script = state_path.parent / f"handoff-{session_name}.sh"
     # wt.exe splits its command line on ";" and the prompt contains one.
     script.write_text(
@@ -259,15 +268,82 @@ def _open_windows_terminal_tab(
         f"{shlex.join(successor_args)}\n"
         "exec bash\n"
     )
-    return subprocess.run(
+    return script
+
+
+def _on_wsl() -> bool:
+    if sys.platform != "linux":
+        return False
+    # Inside tmux WSL_DISTRO_NAME is often unset; the kernel release still names Microsoft.
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        release = Path("/proc/sys/kernel/osrelease").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "microsoft" in release.lower()
+
+
+def _in_tmux() -> bool:
+    # A Mac keeps Ghostty even inside tmux.
+    return (
+        bool(os.environ.get("TMUX"))
+        and sys.platform != "darwin"
+        and shutil.which("tmux") is not None
+    )
+
+
+def _open_windows_terminal_tab(
+    state_path: Path, session_name: str, cwd: Path, successor_args: list[str], distro: str
+) -> subprocess.CompletedProcess[str]:
+    script = _write_successor_script(state_path, session_name, cwd, successor_args)
+    # Without a distro name wsl.exe starts the default distro.
+    distro_args = ["-d", distro] if distro else []
+    command = [
+        "wt.exe", "-w", "0", "new-tab", "--title", session_name,
+        "wsl.exe", *distro_args, "--cd", str(cwd), "--", "bash", "-l", str(script),
+    ]
+    result = subprocess.run(
+        command, check=False, capture_output=True, text=True, errors="replace"
+    )
+    output = f"{result.stdout or ''}{result.stderr or ''}"
+    # wt.exe sometimes fails once with a WSL vsock timeout; one retry, only for that text.
+    if result.returncode and any(marker in output for marker in WT_VSOCK_ERRORS):
+        time.sleep(WT_RETRY_DELAY_SECONDS)
+        result = subprocess.run(
+            command, check=False, capture_output=True, text=True, errors="replace"
+        )
+    return result
+
+
+def _open_tmux_window(
+    state_path: Path, session_name: str, cwd: Path, successor_args: list[str]
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    script = _write_successor_script(state_path, session_name, cwd, successor_args)
+    pane = os.environ.get("TMUX_PANE", "")
+    target = ["-t", pane] if pane else []
+    found = subprocess.run(
+        ["tmux", "display-message", "-p", *target, "#S"],
+        check=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    tmux_session = found.stdout.strip()
+    if found.returncode or not tmux_session:
+        return found, ""
+    # -d keeps the old window focused; "<session>:" picks the next free window index.
+    result = subprocess.run(
         [
-            "wt.exe", "-w", "0", "new-tab", "--title", session_name,
-            "wsl.exe", "-d", distro, "--cd", str(cwd), "--", "bash", "-l", str(script),
+            "tmux", "new-window", "-d", "-t", f"{tmux_session}:", "-n", session_name,
+            "-c", str(cwd), shlex.join(["bash", "-l", str(script)]),
         ],
         check=False,
         capture_output=True,
         text=True,
+        errors="replace",
     )
+    return result, tmux_session
 
 
 @dataclass
@@ -572,7 +648,7 @@ def _mow_list(sections: dict[str, list[str]], checkpoint: dict) -> str | None:
         line.strip()
         for heading in _next_sections(sections)
         for line in sections[heading]
-        if re.search(r"\bDONE\b", line)
+        if DONE_TAG.search(line)
     ]
     if not stale and not done:
         return None
@@ -703,9 +779,11 @@ def _run_handoff(
     manual_command = f"cd {shlex.quote(str(cwd))} && " + input_text
     run_yourself = f"run this command yourself: {manual_command}"
     distro = os.environ.get("WSL_DISTRO_NAME", "")
-    on_wsl = sys.platform == "linux" and bool(distro) and shutil.which("wt.exe") is not None
+    on_wsl = _on_wsl() and shutil.which("wt.exe") is not None
+    tmux = _in_tmux()
+    tmux_window = ""
     app = _app_env()
-    if app is None and sys.platform != "darwin" and not on_wsl:
+    if app is None and not tmux and sys.platform != "darwin" and not on_wsl:
         sys.stderr.write(f"handoff.py: no terminal tab opener for this platform; {run_yourself}\n")
         return 1
     try:
@@ -730,6 +808,18 @@ def _run_handoff(
                 f"handoff.py: workflow-maxxing did not open the successor: {error}; {run_yourself}\n"
             )
             return 1
+    elif tmux:
+        try:
+            result, tmux_session = _open_tmux_window(state_path, session_name, cwd, successor_args)
+        except OSError as error:
+            sys.stderr.write(f"handoff.py: failed to open tmux window: {error}; {run_yourself}\n")
+            return 1
+        if result.returncode or not tmux_session:
+            sys.stderr.write(
+                f"handoff.py: failed to open tmux window: {result.stderr.strip()}; {run_yourself}\n"
+            )
+            return 1
+        tmux_window = f"{tmux_session}:{session_name}"
     elif sys.platform == "darwin":
         if _screen_locked():
             sys.stderr.write(
@@ -753,7 +843,8 @@ def _run_handoff(
             return 1
         if result.returncode:
             sys.stderr.write(
-                f"handoff.py: failed to open Windows Terminal tab: {result.stderr.strip()}; "
+                f"handoff.py: failed to open Windows Terminal tab (exit {result.returncode}); "
+                f"stdout: {(result.stdout or '').strip()!r}; stderr: {(result.stderr or '').strip()!r}; "
                 f"{run_yourself}\n"
             )
             return 1
@@ -776,6 +867,8 @@ def _run_handoff(
     _advance_checkpoint(run_dir, checkpoint, entries, _answered_questions(sections))
     sys.stdout.write(f"session: {session_name}\n")
     sys.stdout.write(f"state:   {state_path}\n")
+    if tmux_window:
+        sys.stdout.write(f"tmux window: {tmux_window}\n")
     sys.stdout.write(session_model_line)
     return 0
 

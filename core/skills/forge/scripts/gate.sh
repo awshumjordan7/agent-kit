@@ -22,6 +22,8 @@ commit_message=''
 base=''
 sha=''
 no_stages=false
+allow_empty=false
+files_from_base=false
 print_mode=false
 reused=false
 files=()
@@ -62,6 +64,10 @@ while (($#)); do
       ;;
     --no-stages)
       no_stages=true
+      shift
+      ;;
+    --allow-empty)
+      allow_empty=true
       shift
       ;;
     --print-mode)
@@ -435,7 +441,9 @@ PY
   ((status_result == 0)) || exit 2
 fi
 
-python3 - "$repo" "$files_file" <<'PY'
+# Drops .. paths and absolute paths outside the repository, then re-reads files.
+filter_repo_paths() {
+  python3 - "$repo" "$files_file" <<'PY'
 import sys
 from pathlib import Path
 
@@ -465,13 +473,14 @@ with open(files_path, "wb") as handle:
     for path in dict.fromkeys(kept):
         handle.write(path + b"\0")
 PY
-filter_status=$?
-((filter_status == 0)) || exit 2
-
-files=()
-while IFS= read -r -d '' file; do
-  files+=("$file")
-done <"$files_file"
+  filter_status=$?
+  ((filter_status == 0)) || exit 2
+  files=()
+  while IFS= read -r -d '' file; do
+    files+=("$file")
+  done <"$files_file"
+}
+filter_repo_paths
 # In --commit mode an empty list reaches the commit step, which reports it as nothing to commit.
 if [[ $files_given == true && -z $commit_message ]] && ((${#files[@]} == 0)); then
   die 'gate.sh: every --files path was dropped (outside the repository or containing ..)'
@@ -556,14 +565,25 @@ PY
 fi
 
 excluded_files_file="$state_prefix-excluded.json"
-printf '{"excluded": []}\n' >"$excluded_files_file" || die "gate.sh: cannot write run directory: $run_dir"
-python3 "$script_dir/run_context.py" filter-paths --repo "$repo" --run-dir "$run_dir" \
-  ${exclude_args[@]+"${exclude_args[@]}"} --files-file "$files_file" >"$excluded_files_file" \
-  || die 'gate.sh: cannot filter --files entries'
-files=()
-while IFS= read -r -d '' file; do
-  files+=("$file")
-done <"$files_file"
+# Drops the run dir and localOnly paths, then re-reads files.
+filter_excluded_paths() {
+  printf '{"excluded": []}\n' >"$excluded_files_file" || die "gate.sh: cannot write run directory: $run_dir"
+  python3 "$script_dir/run_context.py" filter-paths --repo "$repo" --run-dir "$run_dir" \
+    ${exclude_args[@]+"${exclude_args[@]}"} --files-file "$files_file" >"$excluded_files_file" \
+    || die 'gate.sh: cannot filter --files entries'
+  files=()
+  while IFS= read -r -d '' file; do
+    files+=("$file")
+  done <"$files_file"
+}
+filter_excluded_paths
+# A clean tree with --base gates the branch's files, so a committed branch is not passed with nothing run.
+if [[ $files_given != true && -n $base_sha ]] && ((${#files[@]} == 0)); then
+  git -C "$repo" diff --name-only -z "$base_sha" HEAD >"$files_file" || die 'gate.sh: git diff failed'
+  files_from_base=true
+  filter_repo_paths
+  filter_excluded_paths
+fi
 if [[ $files_given == true && -z $commit_message ]] && ((${#files[@]} == 0)); then
   die 'gate.sh: every --files path was excluded (localOnly patterns or the run dir)'
 fi
@@ -582,6 +602,8 @@ fi
 
 gate_checkout=''
 semgrep_base_rev=HEAD
+# Base-diff files are committed, so Semgrep compares them with the merge-base, not with HEAD.
+$files_from_base && semgrep_base_rev=$base_sha
 if [[ -n $sha ]]; then
   git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || die "gate.sh: unknown commit: $sha"
   gate_checkout="$run_dir/gate-checkout"
@@ -864,6 +886,20 @@ if [[ $worktree_mode == true && $no_stages != true ]]; then
     fi
   fi
 fi
+
+# An empty selection would pass with no stage run, so it fails unless --allow-empty says it is expected.
+if [[ $no_stages != true && $files_given != true && -z $commit_message ]] && ((${#files[@]} == 0)); then
+  gate_mode=$(config_value mode full) || die 'gate.sh: cannot read gate mode'
+  if [[ $gate_mode != none ]]; then
+    if $allow_empty; then
+      record_command 'no files selected (--allow-empty)'
+    else
+      record_failure gate.sh 'no files selected: no changed file is left to gate after the run-dir and localOnly filters (working tree, and the base diff when --base is given)'
+      only_stages='none'
+    fi
+  fi
+fi
+$files_from_base && record_command "files: base diff $base_sha..HEAD"
 
 # A passing result is reused only when HEAD, the base, the saved diff, the resolved config, the
 # file list and the stage selection all match; anything missing or unequal runs the stages. --sha

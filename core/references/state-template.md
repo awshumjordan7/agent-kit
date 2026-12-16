@@ -14,7 +14,7 @@ Read this file first. Do not read plan.md, the Codex logs, or other run-dir file
 <one to three lines: what is true right now, what is in flight. End each with (verified: <file or command>) or (inferred).>
 ## Next
 1. <next action, who does it (main session / worker / Codex / steward)>
-   (Next holds live steps only. When a step is replaced, delete it or tag it "(superseded by <id>)". handoff.py moves tagged entries to <runDir>/STATE-archive.md.)
+   (Next holds live steps only. When a step is replaced, delete it or tag it "(superseded by <id>)". handoff.py moves tagged entries to <runDir>/STATE-archive.md. Mark a finished step "DONE: ..." or "[DONE]"; handoff.py lists only those for you to delete.)
 ## Blockers / waiting on the user
 - <item or "none">
 ## Pointers
