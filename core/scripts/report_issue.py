@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     if matched is not None:
         matched_raw = lines[matched - 1]
         matched_cite = cite(matched, matched_raw)
-        opening = parse_line(matched_raw)["text"][:100]
+        opening = " ".join(parse_line(matched_raw)["text"].split())[:100]
         print(f"recorded as a recurrence of {matched_cite}")
         print(f"{matched_cite}: {opening}. If this is a different issue, file it again with --new.")
     else:

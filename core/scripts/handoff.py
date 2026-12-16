@@ -262,10 +262,15 @@ def _write_successor_script(
 ) -> Path:
     script = state_path.parent / f"handoff-{session_name}.sh"
     # wt.exe splits its command line on ";" and the prompt contains one.
+    # The flock guard makes a second run (the wt.exe retry) exit while the first
+    # successor runs; fd 9 is closed for the successor and released before
+    # `exec bash`, so the lock follows the successor, not the tab. No flock: no guard.
     script.write_text(
         "#!/usr/bin/env bash\n"
+        'if command -v flock >/dev/null 2>&1; then exec 9>"$0.lock"; flock -n 9 || exit 0; fi\n'
         f"cd {shlex.quote(str(cwd))} || exit 1\n"
-        f"{shlex.join(successor_args)}\n"
+        f"{shlex.join(successor_args)} 9>&-\n"
+        "exec 9>&-\n"
         "exec bash\n"
     )
     return script
