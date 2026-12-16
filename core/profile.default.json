@@ -29,7 +29,7 @@
         "plan-review": {"provider": "claude"}
       },
       "stages": {"ff_review": false},
-      "thresholds": {},
+      "thresholds": {"planReviewRounds": 3},
       "lenses": {
         "security": "(auth|permission|identity|rbac|token|session|secret|crypt|password|oauth|jwt|tenant)",
         "design": "\\.tsx$"
