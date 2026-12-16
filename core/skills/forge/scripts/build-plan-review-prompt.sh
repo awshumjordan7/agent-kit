@@ -214,10 +214,13 @@ resolved_cache = {}
 
 def resolve_path(path):
     # An exact repo path, else a unique */<path> match outside node_modules, .git and .venv.
+    # The exact path must stay inside the repo once symlinks and .. are resolved, because the
+    # file is inlined into a prompt sent to another model; an absolute path would bypass repo_dir.
     if path in resolved_cache:
         return resolved_cache[path]
     result = None
-    if os.path.isfile(os.path.join(repo_dir, path)):
+    full = os.path.realpath(os.path.join(repo_dir, path))
+    if full.startswith(os.path.realpath(repo_dir) + os.sep) and os.path.isfile(full):
         result = path
     else:
         matches = []
