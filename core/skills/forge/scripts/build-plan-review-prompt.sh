@@ -31,7 +31,7 @@ UNIT="" RULINGS="" FULL=0 REDO=0 EXTRA_ROUND="" EXTRA_SET=0 SINCE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --run-dir|--repo-dir|--repo-name|--recon|--checks|--max-excerpt-kb|--context-lines|--unit|--rulings|--extra-round|--since)
-            if [ $# -lt 2 ] || [[ "$2" == --* ]]; then
+            if [ $# -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
                 echo "error: $1 needs a value" >&2
                 exit 64
             fi ;;
@@ -440,6 +440,8 @@ if not short:
                 mode = "delta"
 
     prompt_name = f"plan-review-prompt{key_suffix(key)}.md"
+    # Every build writes this round's copy, so a rebuild restores one that was lost or changed.
+    pending[os.path.join(run_dir, copy_name(key, number))] = reviewed_plan
     if round_kind == "rebuild":
         if last.get("mode") != mode:
             last["mode"], last["reason"] = mode, reason
@@ -450,7 +452,6 @@ if not short:
             "copy": copy_name(key, number), "prompt": prompt_name, "reason": reason,
             "extra_round": extra_recorded, "since": None, "at": utc_now().isoformat(timespec="seconds"),
         }
-        pending[os.path.join(run_dir, entry["copy"])] = reviewed_plan
         state_entries = prior + [entry]
 
     # PRIOR RULINGS: rounds before this one, newest first; then the plan key's for a unit; then --rulings.
