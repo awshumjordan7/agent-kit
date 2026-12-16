@@ -16,18 +16,15 @@ export const meta = {
   ],
 }
 
-// Model and effort for roles with no agent file of their own. Every other role names its agent
+// Model and effort for the one role with no agent file of its own. Every other role names its agent
 // file through agentType, and that file's frontmatter sets the model and effort.
 // ffReview borrows the shipper agent type, so its entry overrides the shipper file's model.
 const ROLE_SETTINGS = {
-  lens: { model: 'opus', effort: 'high' },
-  handoff: { model: 'sonnet', effort: 'high' },
-  codexWrap: { model: 'haiku', effort: 'low' },
   ffReview: { model: 'sonnet', effort: 'low' },
 }
 
-// Roles that run one command and return its output start on the small runner agent file.
-const ROLE_AGENT_TYPES = { gate: 'runner', runCommand: 'runner', ciWait: 'runner' }
+// Roles whose agent file is fixed: runner for the roles that run one command and return its output, and lens, handoff-writer and codex-wrap.
+const ROLE_AGENT_TYPES = { gate: 'runner', runCommand: 'runner', ciWait: 'runner', lens: 'lens', handoff: 'handoff-writer', codexWrap: 'codex-wrap' }
 
 // Agent types whose empty result gets one retry on Opus at the agent file's effort.
 const RETRY_AGENT_TYPES = ['reviewer', 'judge', 'security-advisor']
@@ -566,8 +563,8 @@ function configuredStage(name) {
   return Boolean(FORGE_CONFIG && FORGE_CONFIG.stages && FORGE_CONFIG.stages[name])
 }
 
-// A role in ROLE_SETTINGS gets that model and effort. A role in ROLE_AGENT_TYPES takes its agentType from
-// that table, and any other role must name one; the runtime then uses that agent file's model and effort.
+// ffReview, the one role in ROLE_SETTINGS, gets that model and effort. A role in ROLE_AGENT_TYPES takes its
+// agentType from that table, and any other role must name one; the runtime then uses that agent file's model and effort.
 function agentCallOpts(role, opts) {
   const settings = ROLE_SETTINGS[role]
   if (settings) return { ...opts, model: settings.model, effort: settings.effort }
@@ -594,7 +591,7 @@ async function agentT(role, prompt, opts = {}) {
     await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)
   }
   if (result === null && role === 'handoff') {
-    await decide('handoff returned no result on Sonnet; retrying once on Opus.')
+    await decide('handoff returned no result; retrying once on Opus.')
     try {
       result = await runtimeAgent(opusRetryPrompt || prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` })
     } catch (error) {
@@ -2070,7 +2067,7 @@ Acceptance criteria: ${JSON.stringify(acceptanceCriteria())}
 Run data: ${JSON.stringify(handoffState)}
 End handoff.md with a \`Next steps\` list, then a \`Pointers\` list: plan (${PLAN}), ${PARAMS.runDir}/decisions.md, the PR, and the branch (write "none" for a pointer that does not exist). Do not create or modify ${PARAMS.runDir}/STATE.md; the main session's handoff.py owns it.
 Return the handoff path.`
-  // The Opus retry runs after a Sonnet attempt that may already have appended the Workflow section.
+  // The Opus retry runs after a first attempt that may already have appended the Workflow section.
   const appendGuard = 'If decisions.md already ends with a `## Workflow` section listing these same entries, do not append it again. '
   return agentT('handoff', prompt(''),
     { label: 'handoff', phase: 'Handoff', schema: HANDOFF_SCHEMA, opusRetryPrompt: prompt(appendGuard) })

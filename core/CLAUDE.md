@@ -114,5 +114,5 @@ Switch to a short plan when the code change still has to be worked out, and to t
 ## Model Routing (Sub-Agents)
 
 The agent file (`~/.claude/agents/*.md`) is the one place for an agent's model and effort. A call names the agent type and passes `model` only to override the file. The `require_agent_model` hook lists the agents when it blocks. Prefer the custom agents: the hook also rejects `general-purpose` and `claude` outside forge-core.
-A built-in agent type has no file, so its call passes `model`. A Workflow `agent()` call with no agent type sets model and effort. Without them, both inherit the session model.
+A built-in agent type has no file, so its call passes `model`. Every Workflow `agent()` call names an agent type (`agentType`), so its agent file sets model, effort, tools and CLAUDE.md loading: `worker` for writing, folding and edits, `scout` for reading and research, `plan-reviewer` for plan reviews; pass `model` or `effort` only to override the file. A call with no agent type runs as the built-in workflow subagent with every tool and the full prefix. A call that names no agent file and passes no `model` inherits the session model.
 Codex CLI (`codex exec`) runs only forge's review roles; role models live in `~/.claude/skills/forge/forge.config.json`, per `~/.claude/skills/forge/references/cost-controls.md`; never hard-code them elsewhere.

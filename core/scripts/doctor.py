@@ -309,7 +309,7 @@ def has_explicit_model(text: str, opening: int) -> bool:
     seg_bounds = [obj_open] + obj_commas + [obj_close]
     for start, end in pairwise(seg_bounds):
         segment = text[start + 1 : end].strip()
-        if re.match(r"^model\s*:", segment) or segment == "model":
+        if re.match(r"^(?:model|agentType)\s*:", segment) or segment in ("model", "agentType"):
             return True
     return False
 
@@ -323,7 +323,7 @@ def check_explicit_model(ctx: Context) -> list[Finding]:
             opening = text.find("(", match.start())
             if not has_explicit_model(text, opening):
                 line = text.count("\n", 0, match.start()) + 1
-                message = "agent() call has no explicit model option"
+                message = "agent() call names neither an agent type nor a model"
                 findings.append(finding("FAIL", "explicit-model", ctx, source, message, line))
     return findings
 
