@@ -610,14 +610,15 @@ function agentCallOpts(role, opts) {
 }
 
 function claudeStopError(label, cause, original) {
-  const message = `Claude agent ${label} stopped: ${String(cause).slice(0, 200)}. Relaunch with resumeFromRunId after the limit resets or /login (a call a usage limit refused runs again on resume: capture-workflow-runtime-doc.md item 4). If the stop replays on resume, follow SKILL.md:62: preserve the journal and remove only the failed entry.`
+  const message = `Claude agent ${label} stopped: ${String(cause).slice(0, 200)}. Relaunch with resumeFromRunId after the limit resets or /login; the runtime runs a call a usage limit refused again on resume. If the stop replays on resume, follow the replayed-failure rule in forge SKILL.md step 6: preserve the journal and remove only the failed entry.`
   claudeStopped = new ClaudeStop(message, original)
   return claudeStopped
 }
 
 // One runtimeAgent attempt with the Claude stop checks. A turn cap is rethrown untouched and never counts.
+// An Opus retry passes countNull only when its first attempt was a turn cap, so one agent call counts one null at most.
 // Nulls count in completion order, so the count is approximate when calls run in parallel.
-async function claudeAttempt(label, prompt, callOpts, exempt) {
+async function claudeAttempt(label, prompt, callOpts, exempt, countNull = true) {
   if (claudeStopped && !exempt) throw new ClaudeStop(claudeStopped.message, claudeStopped.cause)
   let result
   try {
@@ -633,7 +634,7 @@ async function claudeAttempt(label, prompt, callOpts, exempt) {
     return result
   }
   await decide(`${label} returned null from the runtime (skipped agent or terminal API error)`)
-  if (exempt) return result
+  if (exempt || !countNull) return result
   claudeNulls++
   claudeNullLabels.push(label)
   if (claudeNulls >= 2) {
@@ -665,7 +666,7 @@ async function agentT(role, prompt, opts = {}) {
   if (result === null && role === 'handoff') {
     await decide('handoff returned no result; retrying once on Opus.')
     try {
-      result = await claudeAttempt(`${opts.label || role}-opus-fallback`, opusRetryPrompt || prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` }, exempt)
+      result = await claudeAttempt(`${opts.label || role}-opus-fallback`, opusRetryPrompt || prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` }, exempt, turnCapped)
     } catch (error) {
       if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
       await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)
@@ -681,7 +682,7 @@ async function agentT(role, prompt, opts = {}) {
     await decide(`${role} (${opts.agentType}) returned no result; retrying once on Opus at the agent file's effort.`)
     try {
       // Passing model without effort keeps the agent file's effort.
-      result = await claudeAttempt(`${opts.label || role}-opus-fallback`, prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` }, exempt)
+      result = await claudeAttempt(`${opts.label || role}-opus-fallback`, prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` }, exempt, turnCapped)
     } catch (error) {
       if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
       await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)

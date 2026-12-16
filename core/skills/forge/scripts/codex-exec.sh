@@ -79,8 +79,8 @@
 # Each watch call restarts the idle count, so watch's own stall exit (75) needs --max-wait above
 # the stall timeout (CODEX_STARTED prints --max-wait 2400). The start/resume watchdog, which kills
 # a stalled session and writes <log>.failed, is the primary stall detector: watch's own threshold
-# is the stall timeout plus 60 s, and watch keeps waiting while <log>.rescue exists (the watchdog
-# writes it before the kill; the run removes it when its recovery ends and on exit).
+# is the stall timeout plus 60 s, and watch keeps waiting while <log>.rescue names a live pid (the
+# watchdog writes its pid there before the kill; the run removes it when its recovery ends and on exit).
 # On a start/resume stall:
 #   - answer already written (--out non-empty): counts as finished; the answer is kept.
 #   - stall at ZERO progress (no item.completed events other than reasoning and startup
@@ -400,8 +400,9 @@ if [ "$MODE" = "watch" ]; then
         fi
         sleep "$POLL_INTERVAL"
         rollout_file="$(find_rollout "$(thread_id_from_log)")"
-        if [ -f "$LOG.rescue" ]; then
-            # The run is recovering from its own stall; --max-wait still bounds this call.
+        if [ -f "$LOG.rescue" ] && kill -0 "$(cat "$LOG.rescue" 2>/dev/null)" 2>/dev/null; then
+            # The run is recovering from its own stall. A marker left by a killed run is ignored,
+            # so the stall check below still ends the watch.
             stall_reset "$rollout_file"
         elif stall_tick "$rollout_file"; then
             echo "WATCH_STALLED no event-log or rollout change for ${STALL_TIMEOUT}s (log=$LOG)" >&2
@@ -929,8 +930,8 @@ run_codex() {
         fi
         if stall_tick "$rollout_file"; then
             echo "warn: no event-log or rollout change for ${STALL_TIMEOUT}s — killing stalled codex (pid $pid)" >&2
-            # Keeps a concurrent watch waiting while this run recovers; removed when the recovery ends.
-            touch "$LOG.rescue"
+            # Keeps a concurrent watch waiting while this run (its pid) recovers; removed when the recovery ends.
+            echo $$ >"$LOG.rescue"
             kill_codex "$pid"
             return 75
         fi
