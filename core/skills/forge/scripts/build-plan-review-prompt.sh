@@ -574,7 +574,8 @@ if not short:
             adopted = {
                 "key": key, "round": adopted_round, "mode": "adopted", "reviewed_sha256": sha256_text(since_text),
                 "copy": copy_name(key, adopted_round), "prompt": None, "reason": "adopted with --since",
-                "extra_round": None, "big_plan_ok": None, "since": since_path, "at": utc_now().isoformat(timespec="seconds"),
+                "extra_round": None, "big_plan_ok": None, "plan_bytes": len(since_text.encode("utf-8")),
+                "since": since_path, "at": utc_now().isoformat(timespec="seconds"),
             }
             pending[os.path.join(run_dir, adopted["copy"])] = since_text
             pending[rulings_path(key, adopted_round)] = "\n\n".join(
