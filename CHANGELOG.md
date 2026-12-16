@@ -5,6 +5,7 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
 ## 2026-12-16
+- core/skills/forge/scripts/codex-exec.sh: a Codex start or resume exits 80 before sending a prompt when the newest Codex log shows the 5-hour window at 97% or more; `CODEX_USAGE_PRECHECK=off` skips the check when the window restarted early.
 - core/skills/forge/references/forge-core.js, core/agents/judge.md, core/agents/triage.md, core/skills/forge/references/cost-controls.md: the fix decider (already on Opus) gets no Opus retry after ending without a result, and the fix decider and triage get 80 turns (was 40).
 - core/agents/scout.md, core/hooks/require_agent_model.py, core/skills/forge/references/forge-core.js: scout and the forge handoff writer run on Sonnet (was Opus); the handoff writer retries once on Opus when it returns nothing.
 - core/skills/forge/references/forge-core.js, core/skills/forge/SKILL.md, core/skills/forge/references/cost-controls.md, core/skills/forge/references/build-lane.md: with review provider codex, the Claude code reviewer runs only when the Codex review does not return, and a run continues on that Claude review instead of stopping.
