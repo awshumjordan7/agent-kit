@@ -34,6 +34,23 @@ const RETRY_AGENT_TYPES = ['reviewer', 'judge', 'security-advisor']
 // would repeat the same model under the same turn cap, so it is skipped.
 const OPUS_AGENT_TYPES = ['judge']
 
+// A Claude agent call that throws one of these (a usage limit, 401/403 or an expired login) stops the
+// whole run. The real limit text is not captured, so this is a best guess; CODEX_ messages never count.
+const CLAUDE_STOP_RE = /5-hour limit|usage limit|hit your (?:limit|usage)|Please run \/login|API Error: 40[13]|Invalid authentication|not logged in/i
+
+class ClaudeStop extends Error {
+  constructor(message, cause) {
+    super(message)
+    this.name = 'ClaudeStop'
+    this.cause = cause
+  }
+}
+
+// Plain runtime nulls in a row (a skipped agent or a terminal API error), and the stop once raised.
+let claudeNulls = 0
+let claudeNullLabels = []
+let claudeStopped = null
+
 // The Workflow runtime sometimes hands args over as the JSON text of the launch object.
 // A new name, because whether `args` can be reassigned in the Workflow sandbox is not known.
 function parseLaunchArgs(raw) {
@@ -592,18 +609,54 @@ function agentCallOpts(role, opts) {
   throw new Error(`forge role ${role} has no agentType and no ROLE_SETTINGS entry`)
 }
 
+function claudeStopError(label, cause, original) {
+  const message = `Claude agent ${label} stopped: ${String(cause).slice(0, 200)}. Relaunch with resumeFromRunId after the limit resets or /login (a call a usage limit refused runs again on resume: capture-workflow-runtime-doc.md item 4). If the stop replays on resume, follow SKILL.md:62: preserve the journal and remove only the failed entry.`
+  claudeStopped = new ClaudeStop(message, original)
+  return claudeStopped
+}
+
+// One runtimeAgent attempt with the Claude stop checks. A turn cap is rethrown untouched and never counts.
+// Nulls count in completion order, so the count is approximate when calls run in parallel.
+async function claudeAttempt(label, prompt, callOpts, exempt) {
+  if (claudeStopped && !exempt) throw new ClaudeStop(claudeStopped.message, claudeStopped.cause)
+  let result
+  try {
+    result = await runtimeAgent(prompt, callOpts)
+  } catch (error) {
+    const message = String(error && error.message)
+    if (exempt || message.includes('without calling StructuredOutput') || message.startsWith('CODEX_') || !CLAUDE_STOP_RE.test(message)) throw error
+    throw claudeStopError(label, message, error)
+  }
+  if (result !== null) {
+    claudeNulls = 0
+    claudeNullLabels = []
+    return result
+  }
+  await decide(`${label} returned null from the runtime (skipped agent or terminal API error)`)
+  if (exempt) return result
+  claudeNulls++
+  claudeNullLabels.push(label)
+  if (claudeNulls >= 2) {
+    throw claudeStopError(label, `two Claude agent calls in a row returned null from the runtime; likely a usage limit or expired login (null results: ${claudeNullLabels.join(', ')})`, null)
+  }
+  return result
+}
+
 // opts.opusRetryPrompt, when set, replaces the prompt for the Opus retry and is not passed to the runtime.
+// opts.afterClaudeStop marks the one call that still runs after a Claude stop (the gate-checkout cleanup).
 async function agentT(role, prompt, opts = {}) {
-  const { opusRetryPrompt, ...agentOpts } = opts
+  const { opusRetryPrompt, afterClaudeStop, ...agentOpts } = opts
   const callOpts = agentCallOpts(role, agentOpts)
   if (PARAMS.dryRun) {
     dryRunJournal.push({ role, label: opts.label || role, prompt })
     return STUBS[role](opts)
   }
+  if (claudeStopped && !afterClaudeStop) throw new ClaudeStop(claudeStopped.message, claudeStopped.cause)
+  const exempt = afterClaudeStop === true
   let result = null
   let turnCapped = false
   try {
-    result = await runtimeAgent(prompt, callOpts)
+    result = await claudeAttempt(opts.label || role, prompt, callOpts, exempt)
   } catch (error) {
     if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
     turnCapped = true
@@ -612,7 +665,7 @@ async function agentT(role, prompt, opts = {}) {
   if (result === null && role === 'handoff') {
     await decide('handoff returned no result; retrying once on Opus.')
     try {
-      result = await runtimeAgent(opusRetryPrompt || prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` })
+      result = await claudeAttempt(`${opts.label || role}-opus-fallback`, opusRetryPrompt || prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` }, exempt)
     } catch (error) {
       if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
       await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)
@@ -628,7 +681,7 @@ async function agentT(role, prompt, opts = {}) {
     await decide(`${role} (${opts.agentType}) returned no result; retrying once on Opus at the agent file's effort.`)
     try {
       // Passing model without effort keeps the agent file's effort.
-      result = await runtimeAgent(prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` })
+      result = await claudeAttempt(`${opts.label || role}-opus-fallback`, prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` }, exempt)
     } catch (error) {
       if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
       await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)
@@ -959,7 +1012,7 @@ function phaseLintInstruction(phase) {
   const formatRule = entry.format && extensions
     ? ` A failure that only reports formatting of ${extensions} files (such as \`would reformat\`) needs no fix, and do not list it under unverified: the phase commit formats those files.`
     : ''
-  return `Do not run tests, typecheck, migrations or Semgrep, and do not run the full gate: forge gates this phase's commit after you return. As your last step, after your final edit, lint every file you list in filesChanged with exactly this command and Bash timeout=600000, each changed path relative to the project directory as its own argument after --files: \`${gateCommand(label)} --only lint --files <path> [<path> ...]\`. ${BARE_CALL_RULE} Never run lint any other way, and never run, copy, or wrap a command from forge.config.json. It prints JSON; a failing stage's last log lines are in failures[].summary, and the full log is ${log}. Skip the lint when you changed no file. If the command exits 2 with no JSON, correct the paths from its stderr line and run it again; that counts toward the three runs. If the script exits 75 (GATE_BUSY), run exactly the same command again, at most 12 times, then report lint as unverified (gate busy); busy repeats do not count toward the three runs. When passed is false, fix what failures[] reports and run the same command again, at most three runs in total; then list what still fails under unverified. Fix only failures in files you changed in this phase; list any other failure under unverified with its file, and do not edit that file. If a call times out, the lint did not finish: read the last lines of ${log}, report lint as unverified (gate timeout), and do not retry in the foreground.${formatRule}`
+  return `Do not run tests, typecheck, migrations or Semgrep, and do not run the full gate: forge gates this phase's commit after you return. As your last step, after your final edit, lint every file you list in filesChanged with exactly this command and Bash timeout=600000, each changed path relative to the project directory as its own argument after --files: \`${gateCommand(label)} --only lint --files <path> [<path> ...]\`. ${BARE_CALL_RULE} Never run lint any other way, and never run, copy, or wrap a command from forge.config.json. It prints JSON; a failing stage's last log lines are in failures[].summary, and the full log is ${log}. Skip the lint when you changed no file. Run it at most three times in total. If the command exits 2 with no JSON, correct the paths from its stderr line and run it again; that correction counts as a run. If the script exits 75 (GATE_BUSY), run exactly the same command again, at most 12 times, then report lint as unverified (gate busy); these busy repeats do not count as runs. When passed is false, fix what failures[] reports and run the same command again; after the third run, list what still fails under unverified. Fix only failures in files you changed in this phase; list any other failure under unverified with its file, and do not edit that file. If a call times out, the lint did not finish: read the last lines of ${log}, report lint as unverified (gate timeout), and do not retry in the foreground.${formatRule}`
 }
 
 function phaseScope(phase) {
@@ -1143,7 +1196,7 @@ function briefSection(context, codex) {
 function reviewerPrompt(identity, focus, context, codex = false) {
   const readFirst = codex
     ? ''
-    : `Read ${REVIEWER_CONTRACT} in full first; it binds you. Read ${context.briefPath} in full with the Read tool first: it holds ${BRIEF_PARTS}.\n\n`
+    : `Read ${REVIEWER_CONTRACT} in full first; it binds you. Read ${context.briefPath} in full with the Read tool first: it holds ${BRIEF_PARTS}. The one other read allowed is a grep of the repository's AGENTS.md or CLAUDE.md for the topic of a finding, as the contract says; it need not confirm a diff line.\n\n`
   return `${readFirst}You are the ${identity} reviewer. Review independently; do not inspect review transcripts or other reviewers' findings. ${focus} Ground findings in your own evidence; never rely on the implementer's or fixer's summary. The named diff file is the review source; read repository files only to confirm a specific file:line it touches, with ranged reads.
 Return exactly the review schema.
 
@@ -2153,9 +2206,9 @@ function gateCheckoutCleanupCommand() {
   return `if [ -e ${dir} ]; then git -C ${repo} worktree remove --force ${dir} || { find ${dir} -mindepth 1 -delete; rmdir ${dir}; }; fi; git -C ${repo} worktree prune`
 }
 
-function removeGateCheckout() {
+function removeGateCheckout(afterClaudeStop = false) {
   return agentT('runCommand', `${ASSIGNED_STEP_RULE} Execute exactly one command and return {"written": true} when it finishes: ${gateCheckoutCleanupCommand()}`,
-    { label: 'remove-gate-checkout', phase: 'Handoff', schema: ACK_SCHEMA })
+    { label: 'remove-gate-checkout', phase: 'Handoff', schema: ACK_SCHEMA, afterClaudeStop })
 }
 
 async function readPhases() {
@@ -2190,6 +2243,16 @@ function planBranchName() {
   const slug = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
   const words = slug(heading.replace(/^plan:\s*/i, '')).split('-').filter(Boolean).slice(0, 6).join('-')
   return [slug(PARAMS.ticket), words].filter(Boolean).join('-').slice(0, 60).replace(/-+$/, '') || 'forge-phases'
+}
+
+// git check-ref-format rules for a branch name, plus HEAD and the base branches, which phase commits never use.
+function validBranchName(value) {
+  if (typeof value !== 'string' || !value) return false
+  if (/[\x00-\x20\x7f~^:?*[\\]/.test(value)) return false
+  if (value.includes('..') || value.includes('//') || value.includes('@{') || value === '@') return false
+  if (value.startsWith('/') || value.endsWith('/') || value.endsWith('.')) return false
+  if (value.split('/').some(part => part.startsWith('.') || part.endsWith('.lock'))) return false
+  return !['HEAD', 'main', 'master', 'develop', LAUNCH.base].includes(value)
 }
 
 // ship-pr's rule: create a branch only when the checkout is on the base branch (or detached).
@@ -2243,8 +2306,13 @@ function serialGate(start) {
 
 function queuePhaseGate(run, entry) {
   entry.settled = false
-  entry.promise = serialGate(() => localGate(entry.label, 'Gate', entry.files, [], entry.sha)).catch(() => null)
-  entry.promise.then(() => { entry.settled = true })
+  // A ClaudeStop stays a rejection on the entry; collectPhaseGate's await rethrows it.
+  entry.promise = serialGate(() => localGate(entry.label, 'Gate', entry.files, [], entry.sha)).catch(error => {
+    if (error && error.name === 'ClaudeStop') throw error
+    return null
+  })
+  const settle = () => { entry.settled = true }
+  entry.promise.then(settle, settle)
   run.pending.push(entry)
 }
 
@@ -2267,7 +2335,10 @@ async function collectPhaseGate(run, entry, allowFix) {
   let sha = entry.sha
   let first = gate
   if (run.headSha && run.headSha !== entry.sha) {
-    const headGate = await serialGate(() => localGate(`${entry.label}-head`, 'Gate', entry.files, [], run.headSha)).catch(() => null)
+    const headGate = await serialGate(() => localGate(`${entry.label}-head`, 'Gate', entry.files, [], run.headSha)).catch(error => {
+      if (error && error.name === 'ClaudeStop') throw error
+      return null
+    })
     const failedOn = `Phase ${entry.id} gate failed on ${entry.sha.slice(0, 12)}; re-gated at HEAD ${run.headSha.slice(0, 12)}`
     if (headGate && headGate.passed) {
       row.gate = 'passed'
@@ -2332,7 +2403,8 @@ async function phasedImplement(state) {
   const lastPhase = PHASES[PHASES.length - 1]
   const finalLabel = `gate-phase-${lastPhase.id}`
   const run = {
-    branch: saved.branch || '', rows: PHASES.map(item => ({ id: item.id, title: item.title, sha: null, gate: null })),
+    // A saved branch that fails the branch-name check counts as missing.
+    branch: validBranchName(saved.branch) ? saved.branch : '', rows: PHASES.map(item => ({ id: item.id, title: item.title, sha: null, gate: null })),
     lastCommittedPhase: null, pending: [], unresolved: [], files: [], headSha: null, blocked: false, needsJudge: false, lastGate: null, results: [], disputes: [], gateFix: null,
   }
   for (const row of saved.phases || []) {
@@ -2386,9 +2458,9 @@ async function phasedImplement(state) {
   }
   if (!run.branch) {
     const branch = await phaseBranch(planBranchName())
-    if (!branch || !branch.branch) {
+    if (!branch || !validBranchName(branch.branch)) {
       state.status = 'BLOCKED'
-      await decide('Could not switch to a branch for the phase commits; the phase loop did not start.')
+      await decide(`Could not switch to a branch for the phase commits (the branch step returned ${JSON.stringify(branch ? branch.branch : null).slice(0, 120)}, not a valid non-base branch name); the phase loop did not start.`)
       return state
     }
     run.branch = branch.branch
@@ -2607,7 +2679,12 @@ let state
 try {
   state = PARAMS.lane === 'review' ? await reviewLane() : await fullLane()
 } catch (error) {
-  if (usesGateCheckout()) await removeGateCheckout()
+  // The cleanup is the one call exempt from a Claude stop; its own failure never hides the original error.
+  try {
+    if (usesGateCheckout()) await removeGateCheckout(true)
+  } catch (cleanupError) {
+    await decide(`Gate checkout cleanup failed after an error: ${String(cleanupError && cleanupError.message).slice(0, 200)}`)
+  }
   throw error
 }
 if (state.needsJudge) {

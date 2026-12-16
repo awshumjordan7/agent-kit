@@ -48,7 +48,25 @@ while (($#)); do
       shift
       (($#)) && [[ $1 != --* ]] || die 'gate.sh: --files requires at least one path'
       while (($#)) && [[ $1 != --* ]]; do
-        IFS=',' read -r -a file_parts <<<"$1"
+        # Split only at commas outside parentheses, so a note like "b.txt (new, 2 lines)" stays whole.
+        file_parts=()
+        file_part=''
+        paren_depth=0
+        file_arg=$1
+        for ((char_index = 0; char_index < ${#file_arg}; char_index++)); do
+          char=${file_arg:char_index:1}
+          case $char in
+            '(') paren_depth=$((paren_depth + 1)) ;;
+            ')') if ((paren_depth > 0)); then paren_depth=$((paren_depth - 1)); fi ;;
+          esac
+          if [[ $char == ',' ]] && ((paren_depth == 0)); then
+            file_parts+=("$file_part")
+            file_part=''
+          else
+            file_part+=$char
+          fi
+        done
+        file_parts+=("$file_part")
         for file_part in ${file_parts[@]+"${file_parts[@]}"}; do
           file_part="${file_part#"${file_part%%[![:space:]]*}"}"
           file_part="${file_part%"${file_part##*[![:space:]]}"}"
