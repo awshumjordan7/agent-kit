@@ -5,6 +5,13 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
 ## 2026-12-16
+- core/skills/forge/references/forge-core.js, core/agents/judge.md, core/agents/triage.md, core/skills/forge/references/cost-controls.md: the fix decider (already on Opus) gets no Opus retry after ending without a result, and the fix decider and triage get 80 turns (was 40).
+- core/agents/scout.md, core/hooks/require_agent_model.py, core/skills/forge/references/forge-core.js: scout and the forge handoff writer run on Sonnet (was Opus); the handoff writer retries once on Opus when it returns nothing.
+- core/skills/forge/references/forge-core.js, core/skills/forge/SKILL.md, core/skills/forge/references/cost-controls.md, core/skills/forge/references/build-lane.md: with review provider codex, the Claude code reviewer runs only when the Codex review does not return, and a run continues on that Claude review instead of stopping.
+- core/skills/forge/scripts/build-plan-review-prompt.sh: warns when an earlier plan-review round has a rulings file but no review.
+- core/hooks/context_guard.py: the main-session handoff notice comes at 300k tokens, with a second notice at 400k.
+- core/agents/implementer.md, core/agents/worker.md: each single wait stays at or under 270 seconds (the worker's done-file wait was 540).
+- core/skills/forge/SKILL.md: do not resume a run that is still running.
 - core/skills/forge/scripts/codex-exec.sh: code reviews paste up to 1,200,000 characters of the diff inline (was 160,000); a longer diff is still cut at that limit.
 - core/skills/forge/scripts/gate.sh: a Python file under `tests/` not named like a pytest test module (conftest.py, fakes) now runs its tests folder instead of being passed alone to pytest, which collected nothing.
 - core/skills/forge/scripts/build-plan-review-prompt.sh, aisetup/profile.py, core/profile.default.json, docs/overlay.md: plan reviews track rounds per plan or unit, count a round once its rulings file is written, and cap them (`thresholds.planReviewRounds`, default 3, `--extra-round` with the user's words).
