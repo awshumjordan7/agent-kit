@@ -1271,6 +1271,15 @@ function applyRulings(findings) {
   }
 }
 
+const SINGLE_MODEL_REVIEW_LINE = 'Review ran on Claude alone (single-model): the Codex review did not return, and the Claude fallback did.'
+
+// True when, with provider codex, the Codex review failed and the Claude fallback returned a review.
+function claudeFallbackRan(review) {
+  return ((configuredRole('review') || {}).provider || 'codex') === 'codex' &&
+    review.failures.some(failure => failure.key === 'codex') &&
+    (review.reviews || []).some(row => row.key === 'claude')
+}
+
 async function reviewPanel(context) {
   if (!context.diffValid) return { status: 'BLOCKED', reason: 'review diff invalid' }
   const selected = configuredLenses().filter(lens => (context.files || []).some(file => lens.paths.test(file)))
@@ -1278,8 +1287,11 @@ async function reviewPanel(context) {
   const skipCodex = context.noCode === true && (context.instructionFiles || []).length === 0
   const specs = []
   if (reviewProvider === 'codex' && skipCodex) await decide('Review panel: Codex reviewer skipped - no code or instruction files changed')
-  if (reviewProvider === 'codex' && !skipCodex) specs.push({ key: 'codex', lens: false, run: () => codexReview(context) })
-  specs.push({ key: 'claude', lens: false, run: () => claudeReview(context) })
+  // With provider codex, Codex is the general reviewer and the Claude reviewer runs only when
+  // the Codex review does not return; otherwise the Claude reviewer is the general reviewer.
+  const codexGeneral = reviewProvider === 'codex' && !skipCodex
+  if (codexGeneral) specs.push({ key: 'codex', lens: false, run: () => codexReview(context) })
+  else specs.push({ key: 'claude', lens: false, run: () => claudeReview(context) })
   for (const lens of selected) specs.push({ key: lens.key, lens: true, run: () => lensReview(lens, context) })
   // A reviewer that never returns (a hung model call) must not hang the run: after
   // REVIEW_TIMEOUT_MS it is treated as FAIL and the panel proceeds without it.
@@ -1288,6 +1300,14 @@ async function reviewPanel(context) {
   const rows = specs.map((spec, index) => raw[index] ? { key: spec.key, result: raw[index] } : null).filter(Boolean)
   const failures = specs.flatMap((spec, index) => raw[index] ? [] : [{ key: spec.key, status: 'FAIL', reason: 'agent returned null' }])
   if (skipCodex && failures.some(failure => failure.key === 'claude')) return { status: 'BLOCKED', reason: 'Review panel: Claude reviewer failed and Codex was skipped, so no general review ran' }
+  if (codexGeneral && failures.some(failure => failure.key === 'codex')) {
+    // The codex failure stays in failures so the 'Codex review did not run' line explains it.
+    await decide('Review panel: Codex review did not return; running the Claude reviewer instead.')
+    const fallback = await withTimeout(claudeReview(context), REVIEW_TIMEOUT_MS, 'review:claude')
+    if (!fallback) return { status: 'BLOCKED', reason: 'Review panel: Codex review and the Claude fallback both failed, so no general review ran. Nothing was pushed. Fix the cause named in the \'Codex review did not run\' line above, then relaunch with resumeFromRunId and resumeAttempt raised by one. When that line shows CODEX_USAGE_LIMIT, relaunch only after its until= time.' }
+    present.push(fallback)
+    rows.unshift({ key: 'claude', result: fallback })
+  }
   const findings = uniqueFindings(rows)
   const ruled = applyRulings(findings)
   const triage = await triageFindings(findings, context)
@@ -2418,12 +2438,7 @@ async function fullLane() {
         await decide(state.review.reason)
         return state
       }
-      if ((configuredRole('review') || {}).provider !== 'claude' && state.review.failures.some(failure => failure.key === 'codex')) {
-        // Cross-model review is the contract; never continue Claude-only.
-        state.status = 'BLOCKED'
-        await decide(`CROSS-MODEL ASSERT FAILED: the Codex review did not run, so the run is BLOCKED instead of continuing with Claude-only findings. Nothing was pushed; the changes stay in ${PARAMS.projectDir}. Fix the cause named in the 'Codex review did not run' line above, then relaunch with resumeFromRunId and resumeAttempt raised by one. When that line shows CODEX_USAGE_LIMIT, relaunch only after its until= time.`)
-        return state
-      }
+      if (claudeFallbackRan(state.review)) await decide(SINGLE_MODEL_REVIEW_LINE)
       if (state.review.unresolvedDisputes.length) state.needsJudge = true
       return state
     },
@@ -2504,10 +2519,7 @@ async function reviewLane() {
     await decide(review.reason)
     return { status: 'BLOCKED', context, review, convergence: null, ship: null, gate: null, implement: null }
   }
-  if ((configuredRole('review') || {}).provider !== 'claude' && review.failures.some(failure => failure.key === 'codex')) {
-    await decide('CROSS-MODEL ASSERT FAILED: the Codex review did not run, so the review lane is BLOCKED instead of continuing Claude-only. Fix the cause named in the \'Codex review did not run\' line above, then relaunch with resumeFromRunId and resumeAttempt raised by one. When that line shows CODEX_USAGE_LIMIT, relaunch only after its until= time.')
-    return { status: 'BLOCKED', context, review, convergence: null, ship: null, gate: null, implement: null }
-  }
+  if (claudeFallbackRan(review)) await decide(SINGLE_MODEL_REVIEW_LINE)
   if (review.unresolvedDisputes.length) return { needsJudge: true, context, review }
   phase('Fix')
   const convergence = await converge(review, context)

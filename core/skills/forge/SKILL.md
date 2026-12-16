@@ -69,7 +69,7 @@ Top-level `roles` selects the provider only:
 - `review`: final review and verification;
 - `plan-review`: pre-implementation review. `roles.plan-review.provider` names the main plan reviewer; with `codex`, the builder adds the `plan-reviewer` agent on round 1 and when Codex is out.
 
-Each agent file sets its own model and effort: `implementer` writes the code, and `reviewer`, `triage`, `judge`, `shipper` and `security-advisor` run their stages, and `runner` runs the `gate`, `runCommand` and `ciWait` steps. Forge passes a model and effort only for roles with no agent file (`lens`, `handoff`, `codexWrap`, `ffReview`), from one table in `forge-core.js`. The Claude reviewer always runs beside the Codex reviewer, and matching lenses run in parallel. Codex model, effort and budgets live under `codex.roles`.
+Each agent file sets its own model and effort: `implementer` writes the code, and `reviewer`, `triage`, `judge`, `shipper` and `security-advisor` run their stages, and `runner` runs the `gate`, `runCommand` and `ciWait` steps. Forge passes a model and effort only for roles with no agent file (`lens`, `handoff`, `codexWrap`, `ffReview`), from one table in `forge-core.js`. With review provider `codex`, Codex is the general reviewer and the Claude reviewer runs only when the Codex review does not return; with provider `claude`, the Claude reviewer is the general reviewer. Matching lenses run in parallel with the general reviewer. Codex model, effort and budgets live under `codex.roles`.
 
 To run an already confirmed plan, follow `references/implement-mode.md`.
 

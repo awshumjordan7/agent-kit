@@ -385,6 +385,25 @@ if not short:
         round_kind = "new"
         if last is not None:
             number = last["round"] + 1
+            # A folded round with no review text may have ruled on an empty review; warn, do not stop.
+            reviews = [
+                os.path.join(run_dir, f"plan-review{tag}-r{last['round']}{key_suffix(key)}.md")
+                for tag in ("", "-claude")
+            ]
+
+            def has_text(path):
+                try:
+                    with open(path, encoding="utf-8") as handle:
+                        return bool(handle.read().strip())
+                except OSError:
+                    return False
+
+            if not any(has_text(path) for path in reviews):
+                print(
+                    f"warn: round {last['round']} of {key} has a rulings file but no review at {reviews[0]} "
+                    f"or {reviews[1]}; check that its rulings did not rule on an empty review.",
+                    file=sys.stderr,
+                )
         else:
             folded_plan = [entry["round"] for entry in plan_entries if folded("plan", entry)] if unit else []
             number = max(folded_plan) + 1 if folded_plan else 1

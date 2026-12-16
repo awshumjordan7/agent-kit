@@ -44,7 +44,7 @@ until it prints `WATCH_RESULT`.
 `gate` role (runs `scripts/gate.sh`): Haiku, low effort, 3-7 spawns per run; cost is test wall-clock time, not tokens.
 
 ## Routing (2026-11-09)
-Each agent file sets its model and effort, and forge passes none for it. The `implementer` (code and fix rounds) runs on Opus at medium effort, and `triage` on Opus at high. The Claude reviewer and `security-advisor` run on Fable at high, and the fix decider (`judge`) on Opus at xhigh. When `reviewer`, `judge` or `security-advisor` returns nothing, forge retries once on Opus at the agent file's effort. `shipper` runs on Sonnet at medium. Plan review without the codex module uses the `reviewer` agent file. Roles with no agent file take their model from one table in `forge-core.js`: `lens` and `handoff` on Opus at high, `ffReview` on Sonnet at low, and `codexWrap` on Haiku at low. `gate`, `runCommand` and `ciWait` run on the `runner` agent file (Haiku at low). `ciWait` waits for the pull request's GitHub checks at most 10 minutes, beside `ffReview`, whose wait for the review bot also ends 10 minutes after the push; a bot fix pass adds at most one more push and one more `ciWait`. `codex.roles.review` runs on Codex gpt-6.1-sol at xhigh effort, the only Codex use. The retired gpt-6-astra was dropped on 2026-09-22 because one astra review could use about 20% of the 5-hour limit. Watch per-review usage in `.state/usage.log`.
+Each agent file sets its model and effort, and forge passes none for it. The `implementer` (code and fix rounds) runs on Opus at medium effort, and `triage` on Opus at high. The Claude reviewer and `security-advisor` run on Fable at high, and the fix decider (`judge`) on Opus at xhigh; `judge` and `triage` have 80 turns. With review provider `codex`, the Claude reviewer runs only when the Codex review does not return; with provider `claude`, it is the general reviewer. When `reviewer`, `judge` or `security-advisor` returns nothing, forge retries once on Opus at the agent file's effort; `judge` gets no Opus retry after ending without StructuredOutput, because it already runs on Opus with the same turn cap. `shipper` runs on Sonnet at medium. Plan review without the codex module uses the `reviewer` agent file. Roles with no agent file take their model from one table in `forge-core.js`: `lens` on Opus at high, `handoff` on Sonnet at high with one Opus retry when it returns nothing, `ffReview` on Sonnet at low, and `codexWrap` on Haiku at low. `gate`, `runCommand` and `ciWait` run on the `runner` agent file (Haiku at low). `ciWait` waits for the pull request's GitHub checks at most 10 minutes, beside `ffReview`, whose wait for the review bot also ends 10 minutes after the push; a bot fix pass adds at most one more push and one more `ciWait`. `codex.roles.review` runs on Codex gpt-6.1-sol at xhigh effort, the only Codex use. The retired gpt-6-astra was dropped on 2026-09-22 because one astra review could use about 20% of the 5-hour limit. Watch per-review usage in `.state/usage.log`.
 
 ## Why (retro, 2026-09-10)
 
@@ -76,8 +76,9 @@ multi-repo feature.
 One plan review measured on 2026-11-09, when the model was gpt-6.1-sol at xhigh: 9 tool calls, 94,944 input tokens of which 45,952 were cached, and 11,987 output tokens.
 One code review of a six-file diff measured on 2026-12-11 on gpt-6.3-astra at xhigh: 7 tool calls, 125,093 input tokens of which 117,504 were cached, and 1,593 output tokens.
 
-The Claude general reviewer runs in parallel with the Codex reviewer and reads the diff file in
-bounded ranges. Codex model pricing is not recorded in the local model cache; check the Codex
+With review provider `codex`, Codex is the general reviewer and the Claude reviewer runs only
+when the Codex review does not return; with provider `claude`, the Claude reviewer is the general
+reviewer. The Claude reviewer reads the diff file in bounded ranges. Codex model pricing is not recorded in the local model cache; check the Codex
 dashboard before comparing dollars.
 
 ## What the Codex CLI gives us (0.154.0)
