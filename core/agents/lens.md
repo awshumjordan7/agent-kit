@@ -1,6 +1,6 @@
 ---
 name: lens
-description: Forge review-panel lens (dx-audit, design-audit): reviews a diff through one audit skill's lens files. Forge only.
+description: Forge review-panel lens for dx-audit and design-audit. Reviews a diff through one audit skill's lens files. Forge only.
 model: opus
 effort: high
 tools: Bash, Read, Grep, Glob
