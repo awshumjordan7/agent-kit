@@ -6,7 +6,7 @@ effort: high
 tools: Bash, Grep, Read
 disallowedTools: Agent, Edit, Write
 omitClaudeMd: true
-maxTurns: 40
+maxTurns: 80
 ---
 
 Verify each supplied finding against its current `file:line` with ranged reads. Do not edit files, run tests, or

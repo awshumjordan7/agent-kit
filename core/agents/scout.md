@@ -1,7 +1,7 @@
 ---
 name: scout
 description: Read-only research and codebase exploration — mapping features across repos, reading docs, searching logs, summarizing external references. Use for any fan-out search or "go understand X and report back" task. Returns structured reports with file:line citations; never modifies anything.
-model: opus
+model: sonnet
 effort: high
 tools: Bash, Read, Write, Edit, Grep, Glob, WebFetch, WebSearch, Skill, ToolSearch, mcp__firecrawl__*
 disallowedTools: Agent

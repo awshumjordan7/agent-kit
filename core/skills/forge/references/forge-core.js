@@ -21,7 +21,7 @@ export const meta = {
 // ffReview borrows the shipper agent type, so its entry overrides the shipper file's model.
 const ROLE_SETTINGS = {
   lens: { model: 'opus', effort: 'high' },
-  handoff: { model: 'opus', effort: 'high' },
+  handoff: { model: 'sonnet', effort: 'high' },
   codexWrap: { model: 'haiku', effort: 'low' },
   ffReview: { model: 'sonnet', effort: 'low' },
 }
@@ -31,6 +31,11 @@ const ROLE_AGENT_TYPES = { gate: 'runner', runCommand: 'runner', ciWait: 'runner
 
 // Agent types whose empty result gets one retry on Opus at the agent file's effort.
 const RETRY_AGENT_TYPES = ['reviewer', 'judge', 'security-advisor']
+
+// Retry agent types whose agent file already runs on Opus: judge.md sets `model: opus` as the kit default
+// (a profile override of agents.judge.model is not tracked). After a turn-cap failure, an Opus retry
+// would repeat the same model under the same turn cap, so it is skipped.
+const OPUS_AGENT_TYPES = ['judge']
 
 const canonicalLane = args.lane || 'build'
 const PARAMS = {
@@ -571,18 +576,37 @@ function agentCallOpts(role, opts) {
   throw new Error(`forge role ${role} has no agentType and no ROLE_SETTINGS entry`)
 }
 
+// opts.opusRetryPrompt, when set, replaces the prompt for the Opus retry and is not passed to the runtime.
 async function agentT(role, prompt, opts = {}) {
-  const callOpts = agentCallOpts(role, opts)
+  const { opusRetryPrompt, ...agentOpts } = opts
+  const callOpts = agentCallOpts(role, agentOpts)
   if (PARAMS.dryRun) {
     dryRunJournal.push({ role, label: opts.label || role, prompt })
     return STUBS[role](opts)
   }
   let result = null
+  let turnCapped = false
   try {
     result = await runtimeAgent(prompt, callOpts)
   } catch (error) {
     if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
+    turnCapped = true
     await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)
+  }
+  if (result === null && role === 'handoff') {
+    await decide('handoff returned no result on Sonnet; retrying once on Opus.')
+    try {
+      result = await runtimeAgent(opusRetryPrompt || prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` })
+    } catch (error) {
+      if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
+      await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)
+      result = null
+    }
+    return result
+  }
+  if (result === null && turnCapped && RETRY_AGENT_TYPES.includes(opts.agentType) && OPUS_AGENT_TYPES.includes(opts.agentType)) {
+    await decide(`${role} (${opts.agentType}) ended without StructuredOutput (likely its turn cap); no Opus retry, because ${opts.agentType} already runs on Opus with the same cap.`)
+    return null
   }
   if (result === null && RETRY_AGENT_TYPES.includes(opts.agentType)) {
     await decide(`${role} (${opts.agentType}) returned no result; retrying once on Opus at the agent file's effort.`)
@@ -2017,7 +2041,7 @@ async function handoff(state, context) {
       files: context.files || [], criteria: acceptanceCriteria(), testPaths: context.testPaths || [],
     },
   }
-  return agentT('handoff', `${cleanup}You write the Forge HANDOFF at ${PARAMS.runDir}/handoff.md. First APPEND to ${PARAMS.runDir}/decisions.md (create it if missing; never truncate or rewrite existing content) a section headed \`## Workflow <current UTC timestamp in ISO 8601, which you generate because the script cannot>\` followed by one line per entry of this decisions array: ${JSON.stringify(decisions)}. When ciWaits in the run data below is set, end that section with one more line per entry: \`CI <label>: <result>\`. Use only the run data below, ${PARAMS.runDir}/decisions.md, the existing ${PARAMS.runDir}/handoff.md, and the plan file ${PLAN}, whose sections headed ## Summary and ## Acceptance Criteria say what was planned. Do not read the diff or repository files; file names come from the run data.
+  const prompt = appendGuard => `${cleanup}You write the Forge HANDOFF at ${PARAMS.runDir}/handoff.md. ${appendGuard}First APPEND to ${PARAMS.runDir}/decisions.md (create it if missing; never truncate or rewrite existing content) a section headed \`## Workflow <current UTC timestamp in ISO 8601, which you generate because the script cannot>\` followed by one line per entry of this decisions array: ${JSON.stringify(decisions)}. When ciWaits in the run data below is set, end that section with one more line per entry: \`CI <label>: <result>\`. Use only the run data below, ${PARAMS.runDir}/decisions.md, the existing ${PARAMS.runDir}/handoff.md, and the plan file ${PLAN}, whose sections headed ## Summary and ## Acceptance Criteria say what was planned. Do not read the diff or repository files; file names come from the run data.
 Take the implementer's summary for What changed and why from implement.summary in the run data.
 ${gateNotice}
 Write these sections exactly: What changed and why; Gate results; Review scores and findings; CI checks (the result of each ciWaits entry in order, and the name and link of every check whose bucket is fail or cancel; write \`no pull request\` when ship is null, and \`checks not waited for\` when ship is set and ciWaits is absent); Bot review (PR, reviewed head, bot comment count, triage verdicts, which bot findings were fixed (botFix.fixedIds) and pushed (botFix.pushed), which were not (botFix.unresolved and botFix.disputes), findings triaged real but not worth fixing; when ffReview.noAnswer is true write exactly \`review bot: no answer within 10 minutes\` and that its comments can be read later with the overlay's ff_review.md; omit when ffReview is null); Follow-ups (one line per entry of review.followups in the run data with its file, line, reviewer, severity, claim and reason, which this run did not fix; write \`none\` when review.followups is absent or empty, and when it is non-empty add a pointer to ${PARAMS.runDir}/followups.md, which you do not write); Manual QA checklist (one item per acceptance criterion); Judgment calls; Status. Status must be ${state.status}. When failedChecks in the run data is non-empty, name each failed check and its link under Status. Judgment calls must include every entry of the decisions array above.
@@ -2025,8 +2049,11 @@ Render the Manual QA checklist from the acceptance criteria below, one unchecked
 Acceptance criteria: ${JSON.stringify(acceptanceCriteria())}
 Run data: ${JSON.stringify(handoffState)}
 End handoff.md with a \`Next steps\` list, then a \`Pointers\` list: plan (${PLAN}), ${PARAMS.runDir}/decisions.md, the PR, and the branch (write "none" for a pointer that does not exist). Do not create or modify ${PARAMS.runDir}/STATE.md; the main session's handoff.py owns it.
-Return the handoff path.`,
-  { label: 'handoff', phase: 'Handoff', schema: HANDOFF_SCHEMA })
+Return the handoff path.`
+  // The Opus retry runs after a Sonnet attempt that may already have appended the Workflow section.
+  const appendGuard = 'If decisions.md already ends with a `## Workflow` section listing these same entries, do not append it again. '
+  return agentT('handoff', prompt(''),
+    { label: 'handoff', phase: 'Handoff', schema: HANDOFF_SCHEMA, opusRetryPrompt: prompt(appendGuard) })
 }
 
 function usesGateCheckout() {

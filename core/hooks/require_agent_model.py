@@ -27,7 +27,7 @@ FORGE_CORE_KEYS = ("label", "phase", "schema", "effort")
 
 MENU_LEAD = "Pass subagent_type; the agent file supplies the model and effort, so pass model only to override it."
 STATIC_AGENT_MENU = (
-    f"{MENU_LEAD} Choices: scout (opus; reading and judgment), "
+    f"{MENU_LEAD} Choices: scout (sonnet; reading and judgment), "
     "worker (opus; mechanical edits and tests), locator (haiku; where-is lookups), "
     "shipper (sonnet; commit, push, PR), browser (sonnet; browser QA)."
 )
