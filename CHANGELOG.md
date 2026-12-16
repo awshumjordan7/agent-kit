@@ -5,6 +5,8 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
 ## 2026-12-16
+- core/skills/forge/scripts/build-plan-review-prompt.sh: a bare filename that matches several repo files resolves to the one the plan or recon names by full path, and names that stay ambiguous get their own `Ambiguous:` line.
+- core/skills/forge (SKILL.md, references/codex-wrapper.md): a `--unit` build warns about a stale `plan-review-prompt.md`, and callers send the printed `PLAN_REVIEW_PROMPT` path.
 - core/skills/forge/scripts/codex-exec.sh: a ChatGPT usage limit now exits 80 `CODEX_USAGE_LIMIT` with its reset time.
 - core/skills/forge/scripts/codex-exec.sh: a shared marker makes later Codex runs fail before starting a session until the reset time.
 - core/skills/forge/scripts/codex-exec.sh, core/profile.default.json: a plan review killed at its budget cap gets one finalize turn that writes the review from what Codex already read (`finalizeOnCap`).

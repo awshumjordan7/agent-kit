@@ -173,7 +173,8 @@ HEADING = re.compile(r"^#{1,6}\s", re.MULTILINE)
 
 
 def find_refs(text):
-    refs, unattached = [], 0
+    # Also returns every path token that contains "/", with or without a line range.
+    refs, unattached, named = [], 0, []
     bounds = [match.start() for match in HEADING.finditer(text)]
     for begin, end in zip([0] + bounds, bounds + [len(text)]):
         last_path = None
@@ -182,6 +183,8 @@ def find_refs(text):
                 path = match.group("path")
                 if path.startswith("./"):
                     path = path[2:]
+                if "/" in path:
+                    named.append(path)
                 if match.group("range"):
                     last_path = path
                     refs.append((path, match.group("range")))
@@ -194,13 +197,13 @@ def find_refs(text):
                 refs.append((last_path, match.group("bare")))
             else:
                 unattached += 1
-    return refs, unattached
+    return refs, unattached, named
 
 
-plan_refs, unattached = find_refs(reviewed_plan)
+plan_refs, unattached, _ = find_refs(reviewed_plan)
 recon_refs = []
 if not short and not (unit and recon_is_plan):
-    recon_refs, recon_unattached = find_refs(read(recon_file))
+    recon_refs, recon_unattached, _ = find_refs(read(recon_file))
     if not unit and not recon_is_plan:
         unattached += recon_unattached
 
@@ -220,6 +223,25 @@ recon_refs = dedupe(recon_refs, seen)
 
 resolved_cache = {}
 repo_files = None
+ambiguous = {}
+resolved_by_name = {}
+
+
+def inside(name):
+    full = os.path.realpath(os.path.join(repo_dir, name))
+    return full.startswith(os.path.realpath(repo_dir) + os.sep) and os.path.isfile(full)
+
+
+def canonical(name):
+    # One key per file, so an absolute cite and its relative spelling share one excerpt.
+    return os.path.relpath(os.path.realpath(os.path.join(repo_dir, name)), os.path.realpath(repo_dir))
+
+
+# Files the plan or recon names by full path anywhere, even outside this unit, so a bare
+# filename that matches several repo files can resolve to the one named in full.
+named_files = set()
+for text in [plan_text] + ([] if recon_is_plan else [read(recon_file)]):
+    named_files.update(canonical(name) for name in find_refs(text)[2] if inside(name))
 
 
 def list_repo_files():
@@ -244,10 +266,6 @@ def resolve_path(path):
     # sent to another model; an absolute path would bypass repo_dir.
     if path in resolved_cache:
         return resolved_cache[path]
-    def inside(name):
-        full = os.path.realpath(os.path.join(repo_dir, name))
-        return full.startswith(os.path.realpath(repo_dir) + os.sep) and os.path.isfile(full)
-
     result = None
     if inside(path):
         result = path
@@ -255,9 +273,15 @@ def resolve_path(path):
         matches = [name for name in list_repo_files() if name == path or name.endswith("/" + path)]
         if len(matches) == 1 and inside(matches[0]):
             result = matches[0]
+        elif len(matches) > 1:
+            named = sorted({canonical(name) for name in matches if inside(name)} & named_files)
+            if len(named) == 1:
+                result = named[0]
+                resolved_by_name[path] = result
+            else:
+                ambiguous[path] = named if len(named) > 1 else sorted(matches)
     if result is not None:
-        # One key per file, so an absolute cite and its relative spelling share one excerpt.
-        result = os.path.relpath(os.path.realpath(os.path.join(repo_dir, result)), os.path.realpath(repo_dir))
+        result = canonical(result)
     resolved_cache[path] = result
     return result
 
@@ -276,6 +300,7 @@ def lines_of(path):
 
 
 not_found = []
+ambiguous_refs = []
 over_cap = []
 
 
@@ -285,7 +310,7 @@ def ranges_for(refs):
     for order, (raw, rng) in enumerate(refs):
         path = resolve_path(raw)
         if path is None:
-            not_found.append(f"{raw}:{rng}")
+            (ambiguous_refs if raw in ambiguous else not_found).append(f"{raw}:{rng}")
             continue
         total = len(lines_of(path))
         if "-" in rng:
@@ -360,6 +385,16 @@ if unit_skipped:
     tail.append(f"Not inlined (outside this unit): {', '.join(unit_skipped)}")
 if not_found:
     tail.append(f"Not found: {', '.join(not_found)}")
+if ambiguous_refs:
+    def candidates(raw):
+        names = ambiguous[raw]
+        shown = ", ".join(names[:3]) + (f", +{len(names) - 3} more" if len(names) > 3 else "")
+        return f"({shown})"
+    listed = [f"{ref} {candidates(ref.rsplit(':', 1)[0])}" for ref in dict.fromkeys(ambiguous_refs)]
+    tail.append(f"Ambiguous (several files match; cite the full path): {', '.join(listed)}")
+if resolved_by_name:
+    listed = [f"{name} -> {path}" for name, path in resolved_by_name.items()]
+    tail.append(f"Resolved by full path: {', '.join(listed)}")
 if unattached:
     tail.append(f"Unattached cites: {unattached}")
 if not chunks and not tail:
@@ -371,6 +406,10 @@ suffix = f"-{unit}" if unit else ""
 excerpts_file = os.path.join(run_dir, f"excerpts{suffix}.md")
 out_file = os.path.join(run_dir, f"plan-review-prompt{suffix}.md")
 review_out = os.path.join(run_dir, f"plan-review{suffix}.md")
+stale_prompt = os.path.join(run_dir, "plan-review-prompt.md")
+if unit and os.path.isfile(stale_prompt):
+    print(f"warn: {stale_prompt} is not this unit's prompt; send the PLAN_REVIEW_PROMPT path below "
+          f"(plan-review-prompt-{unit}.md)", file=sys.stderr)
 with open(excerpts_file, "w", encoding="utf-8") as handle:
     handle.write(excerpts)
 
