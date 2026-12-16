@@ -29,6 +29,14 @@ found test file takes precedence over `testPathRules`. A file without one falls 
 key means off. When another changed file selects a folder through a rule, and that folder contains the selected test
 files, the whole folder runs, because a folder target covers the files inside it.
 
+Repository entries may define `format`, a formatter command that must contain `<paths>`, together with
+`formatExtensions`, a non-empty list of extensions such as `[".py"]`; one without the other, or `format` without
+`<paths>`, stops the gate with a config error. Only `--no-stages --commit` runs use them: before staging, the
+command runs on the `--files` entries that passed the commit safety filters and are regular files inside the
+repository with a listed extension (no symlinks, no folders). A failure or timeout (`timeoutSeconds.format`, default
+300) adds a `format` item to `warnings` naming `<runDir>/gate-<label>-format.log`, and the commit still proceeds. An
+absent key means no formatting. Example: `"format": "uv run ruff format <paths>", "formatExtensions": [".py"]`.
+
 `gate.sh --sha <sha> --files <paths>` gates a committed SHA in the run's detached checkout `<runDir>/gate-checkout`
 instead of `--repo` in place. The checkout is created once per run and moved between SHAs so installed dependencies
 persist; the repository's `worktree` overrides apply there, Semgrep compares against the merge-base of the base
@@ -36,7 +44,8 @@ ref and the SHA (`<sha>^` without `--base`), and failure paths are reported rela
 `gate.sh --base <branch>` starts `gate-<label>.diff` at the merge-base of `origin/<branch>` (or `<branch>` as written
 when it is `HEAD` or no `origin/<branch>` branch exists) and HEAD; without it the diff starts at HEAD. Forge's gate and phase-commit calls pass `--base` from the launch's required `base`; gate.sh never resolves or guesses a base itself. Without `--sha`, the gate runs in place. `--no-stages` runs
 no stage and is used with `--commit` for phase commits; `--commit` restages and retries once when a pre-commit hook
-rewrites files. A run without `--sha` or `--no-stages` runs no stage when a `gate-*.json` in the same run dir passed
+rewrites files. `--commit` first runs the entry's `format` command on eligible files, when set; the
+result's `diffPath` and `diffBytes` describe the tree before formatting. A run without `--sha` or `--no-stages` runs no stage when a `gate-*.json` in the same run dir passed
 with the same `head`, `baseSha` (the merge-base sha), `diffSha256`, `configSha256`, `filesSha256` and
 `stageSelection`; its JSON names that result's label in `reusedFrom`. A run without `--base` or any unequal value
 runs the stages.

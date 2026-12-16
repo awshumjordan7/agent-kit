@@ -4,6 +4,9 @@ One line per instruction change. A change adds its lines under today's `## YYYY-
 heading, creating it at the top if missing. Each line reads `- <paths or area>: <reason in one sentence>`.
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
+## 2026-12-16
+- core/skills/forge (gate.sh, forge-core.js, references/gate-commands.md, references/build-lane.md): gate entries can name a `format` command with `formatExtensions`, which forge's phase and fix-round commits run on eligible files before staging, so those files no longer fail format-only checks.
+
 ## 2026-12-14
 - core/hooks/context_guard.py: skips the 400k handoff notice for a session whose workflow-maxxing auto-handoff switch is off (flag file in the guard's state folder), and ignores payloads whose session id is not a plain id.
 
