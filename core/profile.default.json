@@ -29,7 +29,7 @@
         "plan-review": {"provider": "claude"}
       },
       "stages": {"ff_review": false},
-      "thresholds": {"planReviewRounds": 3},
+      "thresholds": {"planReviewRounds": 2},
       "lenses": {
         "security": "(auth|permission|identity|rbac|token|session|secret|crypt|password|oauth|jwt|tenant)",
         "design": "\\.tsx$"
@@ -39,7 +39,7 @@
       "ghEnvUnset": {},
       "codex": {
         "roles": {
-          "review": {"model": "gpt-6.3-astra", "effort": "xhigh", "maxToolCalls": 150, "maxToolOutputKB": 300, "toolOutputTokenLimit": 4000, "webSearch": "disabled", "mcp": false, "contract": "review"},
+          "review": {"model": "gpt-6.3-astra", "effort": "xhigh", "maxToolCalls": 150, "maxToolOutputKB": 300, "toolOutputTokenLimit": 4000, "webSearch": "disabled", "mcp": false, "contract": "review", "finalizeOnCap": true},
           "plan-review": {"model": "gpt-6.3-astra", "effort": "xhigh", "maxToolCalls": 120, "maxToolOutputKB": 320, "toolOutputTokenLimit": 4000, "webSearch": "disabled", "mcp": false, "contract": "review", "finalizeOnCap": true}
         },
         "defaultRole": "review",
