@@ -59,6 +59,12 @@
 # The script writes <state dir>/usage-limit.json, and every later start/resume
 # for the same CODEX_HOME exits 80 "(from marker)" before opening a session until
 # that time, including runs waiting for the lock. Delete the marker to retry sooner.
+# PRECHECK: before each start/resume (and while waiting for the lock) the newest
+# rollout under CODEX_HOME/sessions is read; when its last rate_limits.primary shows
+# the 5-hour window at 97% or more with resets_at still ahead, the run writes the
+# marker (source=precheck) and exits 80 without opening a session. Deleting the
+# marker alone does not retry, since the precheck reads the same log line again:
+# set CODEX_USAGE_PRECHECK=off as well when the window restarted early.
 #
 # LOCK: sessions run one at a time by default (a credit failure then costs one
 # session, not three). A second start waits up to lockWaitSeconds, touching the
@@ -591,10 +597,57 @@ check_usage_marker() {
     exit_usage_limit "$epoch" "$(stat_field "$marker" .reset_at)" "$(stat_field "$marker" .limit_text)" \
         "CODEX_USAGE_LIMIT until=$(stat_field "$marker" .reset_at) reset_epoch=$epoch source=$(stat_field "$marker" .source) (from marker) marker=$USAGE_MARKER log=$LOG: $(stat_field "$marker" .limit_text)"
 }
+check_usage_precheck() {
+    # Exits 80 before any Codex session when the newest rollout already shows the 5-hour
+    # window at 97% or more. Reads the last token_count event whose
+    # payload.rate_limits.primary {used_percent, window_minutes, resets_at} is not null
+    # and has window_minutes 300 (limit_id "premium" events carry primary: null; a primary
+    # for any other window is skipped). The gauge lags one turn.
+    # Any missing file, parse error or missing field skips the check (fail open).
+    # CODEX_USAGE_PRECHECK=off skips it when the window restarted early.
+    [ "${CODEX_USAGE_PRECHECK:-}" = "off" ] && return 0
+    local days d candidate rollout="" primary used reset now at text tmp
+    # Newest rollout = latest mtime among rollout-*.jsonl in the two newest day folders.
+    days=$(ls -1d "$CODEX_HOME_DIR"/sessions/*/*/*/ 2>/dev/null | sort | tail -n 2) || return 0
+    [ -n "$days" ] || return 0
+    while IFS= read -r d; do
+        for candidate in "$d"rollout-*.jsonl; do
+            [ -f "$candidate" ] || continue
+            if [ -z "$rollout" ] || [ "$candidate" -nt "$rollout" ]; then rollout="$candidate"; fi
+        done
+    done <<<"$days"
+    [ -n "$rollout" ] || return 0
+    primary=$(tail -n 300 "$rollout" 2>/dev/null \
+        | jq -c 'select(.type=="event_msg" and .payload.type=="token_count") | .payload.rate_limits.primary // empty | select(type=="object" and .window_minutes == 300)' 2>/dev/null \
+        | tail -n 1) || return 0
+    [ -n "$primary" ] || return 0
+    used=$(jq -r '.used_percent | if type=="number" then floor else empty end' <<<"$primary" 2>/dev/null) || return 0
+    reset=$(jq -r '.resets_at | if type=="number" then floor else empty end' <<<"$primary" 2>/dev/null) || return 0
+    case "$used" in ''|*[!0-9]*) return 0 ;; esac
+    case "$reset" in ''|*[!0-9]*) return 0 ;; esac
+    now=$(date +%s)
+    [ "$used" -ge 97 ] && [ "$reset" -gt "$now" ] || return 0
+    at=$(date -d "@$reset" '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || date -r "$reset" '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || echo "$reset")
+    text="5-hour window at ${used}% in $rollout"
+    tmp="$USAGE_MARKER.tmp.$$"
+    if jq -n --argjson reset_epoch "$reset" --arg reset_at "$at" --arg source precheck \
+            --arg limit_text "$text" --arg codex_home "$CODEX_HOME_DIR" --arg log "$LOG" \
+            --arg written_at "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+            '{reset_epoch:$reset_epoch,reset_at:$reset_at,source:$source,limit_text:$limit_text,codex_home:$codex_home,log:$log,written_at:$written_at}' \
+            >"$tmp" 2>/dev/null && mv -f "$tmp" "$USAGE_MARKER"; then
+        :
+    else
+        rm -f "$tmp"
+        echo "warn: could not write usage-limit marker $USAGE_MARKER" >&2
+    fi
+    exit_usage_limit "$reset" "$at" "$text" \
+        "CODEX_USAGE_LIMIT until=$at reset_epoch=$reset source=precheck marker=$USAGE_MARKER log=$LOG: $text (set CODEX_USAGE_PRECHECK=off and delete the marker if the window restarted)"
+}
 
 mkdir -p "$STATE_DIR"
 # Before the login check and before the thread file, --out or <prompt>.sent are touched.
 check_usage_marker
+check_usage_precheck
 
 if [ -n "$INLINE_DIFF" ] && [ ! -f "$INLINE_DIFF" ]; then
     fail 65 "CODEX_DIFF_INVALID: diff file not found: $INLINE_DIFF"
@@ -695,6 +748,7 @@ acquire_lock() {
     while ! mkdir "$LOCK_DIR" 2>/dev/null; do
         # A queued run stops at once when the session ahead of it hit the usage limit.
         check_usage_marker
+        check_usage_precheck
         # A failed mkdir with no lock present means the folder is not writable (a sandbox,
         # say); another session may also have just released it, so retry briefly first.
         if [ ! -e "$LOCK_DIR" ]; then
@@ -728,6 +782,7 @@ acquire_lock() {
 }
 acquire_lock
 check_usage_marker
+check_usage_precheck
 
 # `codex exec resume` accepts only a subset of `codex exec`'s flags (no --sandbox,
 # --cd, or --color) — so: cwd is set by cd'ing here, sandbox goes through the -c

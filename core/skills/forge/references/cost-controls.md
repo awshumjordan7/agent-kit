@@ -36,6 +36,8 @@ until it prints `WATCH_RESULT`.
   is fixed, a later start can retry normally.
 - A ChatGPT usage limit exits 80 (`CODEX_USAGE_LIMIT until=<time>`) and writes `.state/usage-limit.json`;
   later runs exit 80 at once until that time, or `codex.creditCooldownMinutes` when the time cannot be read.
+  A start or resume also exits 80 with `source=precheck` when the newest Codex log shows the 5-hour window
+  at 97% or more; set `CODEX_USAGE_PRECHECK=off` and delete the marker when the window restarted early.
 - Every run prints `CODEX_OK … tool_calls= tool_output_kb= tokens_in= tokens_cached= tokens_out=`
   and appends a line to `.state/usage.log`. `codex-exec.sh stats --log <events.jsonl>`
   reports the same for any log after the fact.
