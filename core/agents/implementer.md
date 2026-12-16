@@ -3,6 +3,7 @@ name: implementer
 description: Implements Forge plan segments and fix rounds.
 model: opus
 effort: medium
+tools: Bash, Read, Edit, Write, Grep, Glob, Monitor, TaskStop, ToolSearch, mcp__context7__*
 maxTurns: 150
 disallowedTools: Agent
 hooks:
