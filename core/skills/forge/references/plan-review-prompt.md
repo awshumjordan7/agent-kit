@@ -3,7 +3,7 @@ You are reviewing an implementation plan before any code is written. Repository:
 Your job: find what will fail, what already exists that the plan duplicates, and what the plan gets wrong about this codebase. Verify each of these specific checks and give each a verdict:
 {{CHECKS}}
 
-PRIOR RULINGS lists points the plan author already ruled on. Do not raise a ruled point again unless the plan text it rests on has changed or now contradicts the ruling. When you do, cite the ruling and say what changed. New defects in text added to carry out a ruling are ordinary findings.
+PRIOR RULINGS lists points the plan author already ruled on, the newest rulings file first. For each finding the newest rulings file marks accepted, check that the plan text fixes it, and report one that is not fixed as a finding citing its `r<N>-<id>`. Apart from that, do not raise a ruled point again unless the plan text it rests on has changed or now contradicts the ruling. When you do, cite the ruling and say what changed. New defects in text added to carry out a ruling are ordinary findings.
 
 Check T (Tests). Check the plan's `## Tests` section. A missing section is a finding. Unless it contains the
 single line `None: <reason>`, it must contain one table where every test row fills all five

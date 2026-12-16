@@ -11,7 +11,8 @@ These steps apply to a main-session edit, a `worker` change, or an `implementer`
    `~/.claude/skills/forge/scripts/build-plan-review-prompt.sh --run-dir <run dir> --repo-dir <repo>` and the
    `plan-review` role. For a small, low-risk change, the plan has the short shape (forge SKILL.md step 2) and
    the script runs with `--short`; when the reviewer answers `NOT SMALL`, write the full plan and review that.
-   A later review round passes the earlier rulings with `--rulings <file>`; a plan too big for one review
+   Launch the reviewers the builder's `PLAN_REVIEWERS` line names (the builder only prints them), write the round's
+   rulings file at the printed `rulings_out` path after each fold of a tracked round (`--short` prints none), and stop at the round cap, as forge SKILL.md step 3 says; a plan too big for one review
    runs once per phase with `--unit <phase id>`. When the script prints `CODEX_LIMIT_ACTIVE` or Codex exits 80,
    do not start Codex before the until= time.
    Then wait for the user's go. When the plan has a `## Changelog` section, write

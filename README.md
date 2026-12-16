@@ -127,8 +127,8 @@ See [docs/profile.md](docs/profile.md) for profile fields and [docs/overlay.md](
 The local layer lives at `~/.ai-setup/local` and is never committed. Put machine-specific hooks, sounds, webhook
 URLs, and permission changes there.
 
-The kit's default session is Opus at xhigh effort. The reviewer and security-advisor agent files use
-Fable, so a user without Fable access sets `"model": "opus"` under `agents.reviewer` and
+The kit's default session is Opus at xhigh effort. The reviewer, plan-reviewer and security-advisor agent files use
+Fable, so a user without Fable access sets `"model": "opus"` under `agents.reviewer`, `agents.plan-reviewer` and
 `agents.security-advisor` in the profile.
 
 ## Forge lanes
@@ -138,7 +138,7 @@ Fable, so a user without Fable access sets `"model": "opus"` under `agents.revie
 | `build` (default) | Investigate, plan, implement, gate, ship, independently review, converge, and hand off. |
 | `review` | Review and fix an existing working tree or branch diff. |
 
-Every build plan receives one configured plan review.
+Every build plan receives a configured plan review; rounds are capped (default 3).
 
 For layered releases, merge and tag agent-kit first, then bump the overlay's `requires_agent_kit` pin and run `python3 install.py update`. See [docs/release-order.md](docs/release-order.md).
 

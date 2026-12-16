@@ -26,6 +26,8 @@ until it prints `WATCH_RESULT`.
 - Plan review prompts inline the plan, recon, code standards, and an excerpt pack cut from every
   `file:line` the plan and recon cite, the plan's own cites first (capped, default 240 KB). The main session adds numbered checks, each
   a claim with a `file:line`. The configured reviewer verifies; it does not explore.
+  Later rounds usually send only the changes, the sections they touch and an outline of the rest;
+  the round cap is configurable (`thresholds.planReviewRounds`, default 3).
 - Code review writes the uncapped diff to the run directory. `codex-exec.sh --inline-diff`
   validates and inlines up to 160,000 characters for Codex; Claude reviewers read the file in
   ranges of at most 2,000 lines.
