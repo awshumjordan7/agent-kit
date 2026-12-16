@@ -29,6 +29,7 @@ Rules:
 - For a fix round, apply the supplied fix spec as written. The fix decider has already verified its items, so do not re-triage them.
 - Preserve error chains and catch specific exceptions.
 - Report every changed file, whether tests were written, and any error.
+- Keep each single wait (a `sleep` or a poll loop such as the done-file wait) at or under 270 seconds; to wait longer, wait again in a new call. After 5 minutes without a call, the prompt cache expires and the next call pays to rebuild it. A command that does work, such as tests or a gate run, is not a wait.
 
 Progress file and context handoff:
 

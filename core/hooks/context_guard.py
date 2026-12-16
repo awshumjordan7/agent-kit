@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit/PostToolUse hook: one non-blocking notice at 400k.
+"""UserPromptSubmit/PostToolUse hook: non-blocking handoff notices at 300k and 400k.
 
-The main session gets a single notice when usage first passes 400k tokens. Nothing is
-blocked.
+The main session gets a handoff notice when usage first passes 300k tokens, and a
+second notice when it first passes 400k. A session that jumps past 400k in one step
+gets only the 400k notice. Nothing is blocked.
 
 As a PreToolUse hook, registered in the implementer agent frontmatter, it
 guards only that sub-agent: one soft
@@ -21,7 +22,9 @@ import shlex
 import sys
 import time
 
+BAND_300K = 300_000
 BAND_400K = 400_000
+BANDS = (BAND_300K, BAND_400K)
 RESET_BELOW = 120_000
 IMPL_SOFT_AT = 250_000
 IMPL_HARD_AT = 300_000
@@ -41,7 +44,7 @@ AUTO_HANDOFF_DIR = os.path.join(
 )
 
 NOTICE = (
-    "Context guard: ~{n}k tokens. This session is past 400k and a handoff is one command away: "
+    "Context guard: ~{n}k tokens. This session is {band_text} and a handoff is one command away: "
     "rewrite STATE.md, then run "
     "`{python} ~/.claude/scripts/handoff.py <STATE.md> <new-session-name> --transcript {transcript}` "
     "as one bare Bash call (a redirect, pipe, `;` or `cd` prefix keeps it inside the Bash sandbox, where it fails), "
@@ -274,19 +277,29 @@ def main() -> int:
         except OSError:
             return 0
 
-    if measure >= BAND_400K and state["band"] < BAND_400K:
+    reached = max((band for band in BANDS if measure >= band), default=0)
+    if reached > state["band"]:
         if auto_handoff_off(session_id):
             return 0
         if not os.path.exists(state_path):
             prune_stale_state()
         try:
-            save_state(state_path, BAND_400K, state["blocked"])
+            save_state(state_path, reached, state["blocked"])
         except OSError:
             return 0
+        if reached == BAND_300K:
+            band_text = "past 300k"
+        elif state["band"] == BAND_300K:
+            band_text = "past 400k; this is the second notice"
+        else:
+            band_text = "past 400k"
         emit_hook_context(
             event_name,
             NOTICE.format(
-                n=measure // 1000, transcript=shlex.quote(transcript_path), python=NOTICE_PYTHON
+                n=measure // 1000,
+                band_text=band_text,
+                transcript=shlex.quote(transcript_path),
+                python=NOTICE_PYTHON,
             ),
         )
 
