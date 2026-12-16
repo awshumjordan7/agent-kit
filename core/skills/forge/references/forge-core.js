@@ -34,35 +34,54 @@ const RETRY_AGENT_TYPES = ['reviewer', 'judge', 'security-advisor']
 // would repeat the same model under the same turn cap, so it is skipped.
 const OPUS_AGENT_TYPES = ['judge']
 
-const canonicalLane = args.lane || 'build'
+// The Workflow runtime sometimes hands args over as the JSON text of the launch object.
+// A new name, because whether `args` can be reassigned in the Workflow sandbox is not known.
+function parseLaunchArgs(raw) {
+  const shape = typeof raw === 'string' ? ` (string of length ${raw.length}: ${JSON.stringify(raw.slice(0, 80))})` : ''
+  let value = raw
+  if (typeof raw === 'string') {
+    try {
+      value = JSON.parse(raw)
+    } catch (error) {
+      throw new Error(`forge-core args arrived as a string that is not valid JSON (${error.message}); pass args as a JSON object${shape}`, { cause: error })
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`forge-core args must be a JSON object, got ${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}${shape}`)
+  }
+  return value
+}
+
+const launchArgs = parseLaunchArgs(args)
+const canonicalLane = launchArgs.lane || 'build'
 const PARAMS = {
   lane: canonicalLane,
-  runDir: args.runDir,
-  projectDir: args.projectDir,
-  repo: args.repo || '',
-  ticket: args.ticket || 'forge',
-  tickets: Array.isArray(args.tickets) && args.tickets.length ? args.tickets.map(String) : (args.ticket ? [String(args.ticket)] : []),
-  criteria: Array.isArray(args.criteria)
-    ? args.criteria
-    : typeof args.criteria === 'string' ? args.criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean) : [],
-  noShip: args.noShip === true,
-  rulings: Array.isArray(args.rulings) ? args.rulings : null,
-  fixedIds: Array.isArray(args.fixedIds) ? args.fixedIds.map(String) : [],
-  planPath: typeof args.planPath === 'string' && args.planPath ? args.planPath : `${args.runDir}/plan.md`,
-  dryRun: args.dryRun === true,
-  dryRunFailGate: typeof args.dryRunFailGate === 'string' ? args.dryRunFailGate : null,
-  dryRunStubborn: args.dryRunStubborn === true,
-  dryRunFindings: Number.isInteger(args.dryRunFindings) && args.dryRunFindings > 0 ? args.dryRunFindings : 0,
-  dryRunLowFindings: Number.isInteger(args.dryRunLowFindings) && args.dryRunLowFindings > 0 ? args.dryRunLowFindings : 0,
-  ghEnvUnset: Array.isArray(args.ghEnvUnset) ? args.ghEnvUnset : null,
-  forgeConfig: args.forgeConfig && typeof args.forgeConfig === 'object' ? args.forgeConfig : null,
-  fullySpecified: args.fullySpecified === true,
-  stageAlso: Array.isArray(args.stageAlso) ? args.stageAlso.map(String) : [],
-  prBodyExtra: typeof args.prBodyExtra === 'string' ? args.prBodyExtra : '',
-  continueBranch: typeof args.continueBranch === 'string' ? args.continueBranch : '',
-  continueFrom: typeof args.continueFrom === 'string' ? args.continueFrom : '',
-  continueScope: args.continueScope === 'pr' ? 'pr' : 'run',
-  resumeAttempt: Number.isInteger(args.resumeAttempt) && args.resumeAttempt > 0 ? args.resumeAttempt : 0,
+  runDir: launchArgs.runDir,
+  projectDir: launchArgs.projectDir,
+  repo: launchArgs.repo || '',
+  ticket: launchArgs.ticket || 'forge',
+  tickets: Array.isArray(launchArgs.tickets) && launchArgs.tickets.length ? launchArgs.tickets.map(String) : (launchArgs.ticket ? [String(launchArgs.ticket)] : []),
+  criteria: Array.isArray(launchArgs.criteria)
+    ? launchArgs.criteria
+    : typeof launchArgs.criteria === 'string' ? launchArgs.criteria.split(/\r?\n/).map(item => item.trim()).filter(Boolean) : [],
+  noShip: launchArgs.noShip === true,
+  rulings: Array.isArray(launchArgs.rulings) ? launchArgs.rulings : null,
+  fixedIds: Array.isArray(launchArgs.fixedIds) ? launchArgs.fixedIds.map(String) : [],
+  planPath: typeof launchArgs.planPath === 'string' && launchArgs.planPath ? launchArgs.planPath : `${launchArgs.runDir}/plan.md`,
+  dryRun: launchArgs.dryRun === true,
+  dryRunFailGate: typeof launchArgs.dryRunFailGate === 'string' ? launchArgs.dryRunFailGate : null,
+  dryRunStubborn: launchArgs.dryRunStubborn === true,
+  dryRunFindings: Number.isInteger(launchArgs.dryRunFindings) && launchArgs.dryRunFindings > 0 ? launchArgs.dryRunFindings : 0,
+  dryRunLowFindings: Number.isInteger(launchArgs.dryRunLowFindings) && launchArgs.dryRunLowFindings > 0 ? launchArgs.dryRunLowFindings : 0,
+  ghEnvUnset: Array.isArray(launchArgs.ghEnvUnset) ? launchArgs.ghEnvUnset : null,
+  forgeConfig: launchArgs.forgeConfig && typeof launchArgs.forgeConfig === 'object' ? launchArgs.forgeConfig : null,
+  fullySpecified: launchArgs.fullySpecified === true,
+  stageAlso: Array.isArray(launchArgs.stageAlso) ? launchArgs.stageAlso.map(String) : [],
+  prBodyExtra: typeof launchArgs.prBodyExtra === 'string' ? launchArgs.prBodyExtra : '',
+  continueBranch: typeof launchArgs.continueBranch === 'string' ? launchArgs.continueBranch : '',
+  continueFrom: typeof launchArgs.continueFrom === 'string' ? launchArgs.continueFrom : '',
+  continueScope: launchArgs.continueScope === 'pr' ? 'pr' : 'run',
+  resumeAttempt: Number.isInteger(launchArgs.resumeAttempt) && launchArgs.resumeAttempt > 0 ? launchArgs.resumeAttempt : 0,
 }
 
 let FORGE_CONFIG = PARAMS.forgeConfig
@@ -76,7 +95,7 @@ let FORGE_CONFIG = PARAMS.forgeConfig
 function codexFlags(role, model, effort) {
   return `--role ${role}` + (model ? ` --model ${model}` : '') + (effort ? ` --effort ${effort}` : '')
 }
-const CODEX_REVIEW_FLAGS = codexFlags('review', args.codexModelReview || args.codexModel, args.codexEffortReview)
+const CODEX_REVIEW_FLAGS = codexFlags('review', launchArgs.codexModelReview || launchArgs.codexModel, launchArgs.codexEffortReview)
 const CODEX_SH = '~/.claude/skills/forge/scripts/codex-exec.sh'
 const PLAN = PARAMS.planPath
 
@@ -533,8 +552,8 @@ const STUBS = {
 
 const decisions = []
 let followups = []
-if (typeof args.planText === 'string') decisions.push(`args.planText is ignored; the plan is read from planPath (${PARAMS.planPath}).`)
-if (args.ghEnvUnset !== undefined && args.ghEnvUnset !== null && !Array.isArray(args.ghEnvUnset)) decisions.push(`args.ghEnvUnset is ignored because it is not an array; the forge.config.json ghEnvUnset entry applies.`)
+if (typeof launchArgs.planText === 'string') decisions.push(`args.planText is ignored; the plan is read from planPath (${PARAMS.planPath}).`)
+if (launchArgs.ghEnvUnset !== undefined && launchArgs.ghEnvUnset !== null && !Array.isArray(launchArgs.ghEnvUnset)) decisions.push(`args.ghEnvUnset is ignored because it is not an array; the forge.config.json ghEnvUnset entry applies.`)
 const dryRunJournal = []
 const __test = {
   partitionTriage,
@@ -702,6 +721,25 @@ function normalizedCodexError(error) {
   return normalized === '""' || normalized === "''" ? '' : normalized
 }
 
+// An implementer error that carries no text ({}, {{null}}, {"":null}, null, empty) counts as no error.
+function normalizedError(error) {
+  if (error === null || error === undefined) return ''
+  const blank = value => value === null || value === undefined || value === ''
+  if (typeof error === 'object') return Object.values(error).every(blank) ? '' : JSON.stringify(error)
+  const text = String(error).trim()
+  if (['', '""', "''", '{}', '[]', '{{null}}', 'null', 'none', 'undefined'].includes(text.toLowerCase())) return ''
+  if (text.startsWith('{') || text.startsWith('[')) {
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (parseError) {
+      return text
+    }
+    if (parsed && typeof parsed === 'object' && Object.values(parsed).every(blank)) return ''
+  }
+  return text
+}
+
 function assertCodex(result, where) {
   if (!result || result.codexInvoked !== true) {
     throw new Error(`Codex assertion failed at ${where}: ${(result && result.error) || 'wrapper returned null'}`)
@@ -840,19 +878,19 @@ async function decideExcluded(source, paths) {
 // A fresh build launch must start on a clean tree at the base branch, so every dirty or committed
 // path the run later sees is its own. A relaunch already owns its dirty files and skips the check.
 async function launchCheck(relaunch) {
-  if (!args.base) throw new Error(`forge needs base in the launch args for ${PARAMS.projectDir}: the main session resolves it with ship-pr/scripts/resolve-base-branch.sh, asks the user if that fails, and passes it as base. Forge does not guess the base branch.`)
+  if (!launchArgs.base) throw new Error(`forge needs base in the launch args for ${PARAMS.projectDir}: the main session resolves it with ship-pr/scripts/resolve-base-branch.sh, asks the user if that fails, and passes it as base. Forge does not guess the base branch.`)
   const review = PARAMS.lane === 'review'
   const { continueBranch, continueFrom, continueScope } = PARAMS
   if (Boolean(continueBranch) !== Boolean(continueFrom)) throw new Error('forge needs both continueBranch and continueFrom, or neither.')
-  if (args.continueScope !== undefined && (!['run', 'pr'].includes(args.continueScope) || !continueBranch)) throw new Error(`forge continueScope must be "run" or "pr" and needs continueBranch; got ${JSON.stringify(args.continueScope)}.`)
+  if (launchArgs.continueScope !== undefined && (!['run', 'pr'].includes(launchArgs.continueScope) || !continueBranch)) throw new Error(`forge continueScope must be "run" or "pr" and needs continueBranch; got ${JSON.stringify(launchArgs.continueScope)}.`)
   if (continueBranch) {
     if (review) throw new Error('continueBranch is a build-lane arg.')
     if (!/^[0-9a-f]{40}$/.test(continueFrom)) throw new Error(`forge continueFrom must be a full 40-hex commit sha; got ${JSON.stringify(continueFrom)}.`)
-    if (['develop', 'main', 'master', args.base].includes(continueBranch)) throw new Error(`forge continueBranch must be an open PR's branch, not ${continueBranch}.`)
+    if (['develop', 'main', 'master', launchArgs.base].includes(continueBranch)) throw new Error(`forge continueBranch must be an open PR's branch, not ${continueBranch}.`)
   }
   const base = continueBranch
     ? ` --base ${shellQuote(continueFrom)} --branch ${shellQuote(continueBranch)}`
-    : ` --base ${shellQuote(args.base)}`
+    : ` --base ${shellQuote(launchArgs.base)}`
   const mode = review ? ' --no-check' : relaunch ? ' --relaunch' : ''
   const facts = await factsCommand('launch-facts', `python3 ~/.claude/skills/forge/scripts/run_context.py launch-facts --repo ${shellQuote(PARAMS.projectDir)} --run-dir ${shellQuote(PARAMS.runDir)}${base} --gate-digest ${inlineGateDigest()}${localOnlyFlags()}${mode}`,
     LAUNCH_FACTS_SCHEMA, review ? 'Review' : 'Implement')
@@ -874,14 +912,14 @@ async function launchCheck(relaunch) {
   }
   let prBaseRef = ''
   if (continueScope === 'pr') {
-    const prFacts = await factsCommand('launch-facts-pr', `python3 ~/.claude/skills/forge/scripts/run_context.py launch-facts --repo ${shellQuote(PARAMS.projectDir)} --run-dir ${shellQuote(PARAMS.runDir)} --base ${shellQuote(args.base)}${localOnlyFlags()} --no-check`, LAUNCH_FACTS_SCHEMA, 'Implement')
+    const prFacts = await factsCommand('launch-facts-pr', `python3 ~/.claude/skills/forge/scripts/run_context.py launch-facts --repo ${shellQuote(PARAMS.projectDir)} --run-dir ${shellQuote(PARAMS.runDir)} --base ${shellQuote(launchArgs.base)}${localOnlyFlags()} --no-check`, LAUNCH_FACTS_SCHEMA, 'Implement')
     if (!prFacts) throw new Error(`forge launch check returned no result for ${PARAMS.projectDir}`)
     if (prFacts.error) throw new Error(`forge launch check failed: ${prFacts.error}`)
     prBaseRef = prFacts.baseRef
   }
   LAUNCH = continueScope === 'pr'
-    ? { base: args.base, baseRef: prBaseRef, head: facts.head || '', prBase: args.base, branch: continueBranch }
-    : { base: continueFrom, baseRef: facts.baseRef, head: facts.head || '', prBase: args.base, branch: continueBranch }
+    ? { base: launchArgs.base, baseRef: prBaseRef, head: facts.head || '', prBase: launchArgs.base, branch: continueBranch }
+    : { base: continueFrom, baseRef: facts.baseRef, head: facts.head || '', prBase: launchArgs.base, branch: continueBranch }
   await decide(`Continue mode: commits go on open PR branch ${continueBranch} from ${continueFrom}; review scope ${continueScope === 'pr' ? `the whole PR against ${LAUNCH.baseRef}` : `this run's commits from ${continueFrom}`}.`)
   if (PARAMS.prBodyExtra) await decide(`prBodyExtra ${PARAMS.prBodyExtra} is not used: continue mode edits the open PR's title and body in place.`)
 }
@@ -941,7 +979,16 @@ async function claudeImplement(prompt, opts, progressFile) {
     for (const file of (value && value.filesChanged) || []) filesChanged.add(file)
     for (const item of (value && value.unverified) || []) unverified.add(item)
   }
+  const dropJunkError = async (value, label) => {
+    if (!value) return
+    const raw = value.error
+    value.error = normalizedError(raw)
+    if (!value.error && raw !== null && raw !== undefined && raw !== '') {
+      await decide(`${label}: ignored an implementer error with no text: ${(typeof raw === 'string' ? raw : JSON.stringify(raw)).slice(0, 80)}`)
+    }
+  }
   let result = await agentT('implementer', prompt, opts)
+  await dropJunkError(result, opts.label)
   collect(result)
   for (let n = 1; ; n++) {
     if (result && (result.status === 'DONE' || result.error)) return { ...result, filesChanged: [...filesChanged], unverified: [...unverified] }
@@ -963,6 +1010,7 @@ First read the progress file, then run \`git -C ${shellQuote(PARAMS.projectDir)}
 
 Continue from the progress file; do not redo work it marks done; do not re-read files the diff shows as complete. List every file changed by this work, including earlier implementers' files, in filesChanged.`
     result = await agentT('implementer', `${prompt}\n\n${continuation}`, { ...opts, label: `${opts.label}-h${n}` })
+    await dropJunkError(result, `${opts.label}-h${n}`)
     collect(result)
   }
 }
@@ -1018,6 +1066,12 @@ async function gateWithFixes(label, files, threadFile, context, phaseLabel, hook
   const runGate = hooks.run || (gateLabel => localGate(gateLabel, phaseLabel))
   const gate = 'first' in hooks ? hooks.first : await runGate(label, files)
   if (gate && gate.passed) return { gate, touchedFiles: [], blocked: false, needsJudge: false }
+  // No code edit fixes an empty file selection, so it ends the run without a fix loop.
+  if (gate && Array.isArray(gate.failures) && gate.failures.length > 0
+    && gate.failures.every(failure => failure && failure.tool === 'gate.sh' && String(failure.summary || '').startsWith('no files selected'))) {
+    await decide(`${label}: gate selected no files, so the run stops without a fix loop: ${gate.failures[0].summary}`)
+    return { gate, touchedFiles: [], blocked: true, needsJudge: false, rounds: [], reason: 'gate selected no files', open: [], deciderNotes: [] }
+  }
   return fixLoop({
     kind: 'gate', label: `fix-${label}`, gateLabel: label, gate, reviewItems: [], files, threadFile, context, phaseLabel,
     runGate, applierGate: !hooks.run, afterFix: hooks.afterFix, planPhase: hooks.planPhase, commitsPerRound: Boolean(hooks.afterFix),
@@ -1787,14 +1841,14 @@ async function ship(existing = null, files = [], context = {}, committedBranch =
   const continueTail = `${tailWith('')} Do not run \`gh pr create\`. Update the PR's title and body as ship-pr section 4 step 2 says: change only what is now wrong or missing.`
   const syncSteps = branch => `run \`bash ~/.claude/scripts/git-net.sh -C ${shellQuote(PARAMS.projectDir)} fetch origin ${shellQuote(branch)}\` and, when origin has commits the local branch lacks, \`bash ~/.claude/scripts/git-net.sh -C ${shellQuote(PARAMS.projectDir)} pull --no-rebase origin ${shellQuote(branch)}\` before pushing (automation such as a docs(map) job may have pushed; never force-push)`
   const prompt = existing && continueBranch
-    ? `${ghEnvironmentInstruction()}You sync verified Forge fixes to the existing pull request. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${continueBaseRule}In ${PARAMS.projectDir}, stay on branch ${existing.branch}. ${openGuard}Commit current verified fixes with exactly the subject ${JSON.stringify([args.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, ${syncSteps(existing.branch)}, push them, and return the same non-draft PR metadata: ${JSON.stringify(existing)}, plus sha set to the output of \`git rev-parse HEAD\` after the push. ${continueTail}`
+    ? `${ghEnvironmentInstruction()}You sync verified Forge fixes to the existing pull request. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${continueBaseRule}In ${PARAMS.projectDir}, stay on branch ${existing.branch}. ${openGuard}Commit current verified fixes with exactly the subject ${JSON.stringify([launchArgs.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, ${syncSteps(existing.branch)}, push them, and return the same non-draft PR metadata: ${JSON.stringify(existing)}, plus sha set to the output of \`git rev-parse HEAD\` after the push. ${continueTail}`
     : continueBranch && !existing
-    ? `${ghEnvironmentInstruction()}You run the SHIP stage. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${continueBaseRule}In ${PARAMS.projectDir}, stay on branch ${continueBranch}; never create or switch branches. ${openGuard}${committedBranch ? `The branch already holds this run's phase commits. Commit only run files that are still uncommitted, if any, with exactly the subject ${JSON.stringify([args.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, and skip the commit when nothing is left to stage.` : `Commit the implementation with exactly the subject ${JSON.stringify(planPrTitle())}.`} Then ${syncSteps(continueBranch)}, push the branch, and return the open PR's {branch, prUrl, prNumber, repo}, plus sha set to the output of \`git rev-parse HEAD\` after the push. ${continueTail}`
+    ? `${ghEnvironmentInstruction()}You run the SHIP stage. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${continueBaseRule}In ${PARAMS.projectDir}, stay on branch ${continueBranch}; never create or switch branches. ${openGuard}${committedBranch ? `The branch already holds this run's phase commits. Commit only run files that are still uncommitted, if any, with exactly the subject ${JSON.stringify([launchArgs.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, and skip the commit when nothing is left to stage.` : `Commit the implementation with exactly the subject ${JSON.stringify(planPrTitle())}.`} Then ${syncSteps(continueBranch)}, push the branch, and return the open PR's {branch, prUrl, prNumber, repo}, plus sha set to the output of \`git rev-parse HEAD\` after the push. ${continueTail}`
     : existing
-    ? `${ghEnvironmentInstruction()}You sync verified Forge fixes to the existing pull request. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. In ${PARAMS.projectDir}, stay on branch ${existing.branch}, commit current verified fixes with exactly the subject ${JSON.stringify([args.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, run \`bash ~/.claude/scripts/git-net.sh -C ${shellQuote(PARAMS.projectDir)} fetch origin ${existing.branch}\` and, when origin has commits the local branch lacks, \`bash ~/.claude/scripts/git-net.sh -C ${shellQuote(PARAMS.projectDir)} pull --no-rebase origin ${existing.branch}\` before pushing (automation such as a docs(map) job may have pushed; never force-push), push them, and return the same non-draft PR metadata: ${JSON.stringify(existing)}, plus sha set to the output of \`git rev-parse HEAD\` after the push. Update the PR body after the push and keep its title as it is. ${bodyRule} ${tail}`
+    ? `${ghEnvironmentInstruction()}You sync verified Forge fixes to the existing pull request. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. In ${PARAMS.projectDir}, stay on branch ${existing.branch}, commit current verified fixes with exactly the subject ${JSON.stringify([launchArgs.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, run \`bash ~/.claude/scripts/git-net.sh -C ${shellQuote(PARAMS.projectDir)} fetch origin ${existing.branch}\` and, when origin has commits the local branch lacks, \`bash ~/.claude/scripts/git-net.sh -C ${shellQuote(PARAMS.projectDir)} pull --no-rebase origin ${existing.branch}\` before pushing (automation such as a docs(map) job may have pushed; never force-push), push them, and return the same non-draft PR metadata: ${JSON.stringify(existing)}, plus sha set to the output of \`git rev-parse HEAD\` after the push. Update the PR body after the push and keep its title as it is. ${bodyRule} ${tail}`
     : committedBranch
-    ? `${ghEnvironmentInstruction()}You run the SHIP stage. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${baseRule}In ${PARAMS.projectDir}, ${base ? '' : 'resolve the repository base branch and '}stay on branch ${committedBranch}, which already holds this run's phase commits; never create or switch branches. Commit only run files that are still uncommitted, if any, with exactly the subject ${JSON.stringify([args.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, and skip the commit when nothing is left to stage. Push the branch, open a non-draft PR, and return {branch, prUrl, prNumber, repo}, plus sha set to the output of \`git rev-parse HEAD\` after the push. ${titleRule} ${bodyRule} ${tail}`
-    : `${ghEnvironmentInstruction()}You run the SHIP stage. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${baseRule}In ${PARAMS.projectDir}, ${base ? 'if' : 'resolve the repository base branch. If'} the current branch is the base branch or detached, create branch ${planBranchName()} from origin/${base || '<base>'}, appending -<unix time> when that name already exists; otherwise stay on the current branch. Never name the branch or commit from session context, run-directory names, or file names. Commit the implementation with exactly the subject ${JSON.stringify(planPrTitle())}, push it, open a non-draft PR, and return {branch, prUrl, prNumber, repo}, plus sha set to the output of \`git rev-parse HEAD\` after the push. When origin already holds this branch with a commit whose subject is exactly ${JSON.stringify(planPrTitle())}, this is a resumed run: commit instead with exactly the subject ${JSON.stringify([args.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, and update the existing pull request as ship-pr section 4 step 2 says instead of opening one. ${titleRule} ${bodyRule} ${tail}`
+    ? `${ghEnvironmentInstruction()}You run the SHIP stage. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${baseRule}In ${PARAMS.projectDir}, ${base ? '' : 'resolve the repository base branch and '}stay on branch ${committedBranch}, which already holds this run's phase commits; never create or switch branches. Commit only run files that are still uncommitted, if any, with exactly the subject ${JSON.stringify([launchArgs.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, and skip the commit when nothing is left to stage. Push the branch, open a non-draft PR, and return {branch, prUrl, prNumber, repo}, plus sha set to the output of \`git rev-parse HEAD\` after the push. ${titleRule} ${bodyRule} ${tail}`
+    : `${ghEnvironmentInstruction()}You run the SHIP stage. Follow ~/.claude/skills/ship-pr/SKILL.md and ~/.claude/skills/ship-pr/references/lessons.md. ${baseRule}In ${PARAMS.projectDir}, ${base ? 'if' : 'resolve the repository base branch. If'} the current branch is the base branch or detached, create branch ${planBranchName()} from origin/${base || '<base>'}, appending -<unix time> when that name already exists; otherwise stay on the current branch. Never name the branch or commit from session context, run-directory names, or file names. Commit the implementation with exactly the subject ${JSON.stringify(planPrTitle())}, push it, open a non-draft PR, and return {branch, prUrl, prNumber, repo}, plus sha set to the output of \`git rev-parse HEAD\` after the push. When origin already holds this branch with a commit whose subject is exactly ${JSON.stringify(planPrTitle())}, this is a resumed run: commit instead with exactly the subject ${JSON.stringify([launchArgs.ticket, 'Apply review fixes'].filter(Boolean).join(': '))}, and update the existing pull request as ship-pr section 4 step 2 says instead of opening one. ${titleRule} ${bodyRule} ${tail}`
   return agentT('shipper', prompt, { label: existing ? 'ship-sync' : 'ship', phase: existing ? 'Fix' : 'Ship', agentType: 'shipper', schema: SHIP_SCHEMA })
 }
 
@@ -2128,7 +2182,7 @@ async function writePhases(run, extraPending = []) {
 function planPrTitle() {
   const heading = PLAN_FACTS.h1
   const title = heading.replace(/^plan:\s*/i, '').trim() || (PHASES.length ? PHASES[0].title : '') || 'Forge change'
-  return [args.ticket, title].filter(Boolean).join(': ')
+  return [launchArgs.ticket, title].filter(Boolean).join(': ')
 }
 
 function planBranchName() {
