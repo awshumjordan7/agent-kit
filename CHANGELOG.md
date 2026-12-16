@@ -2,9 +2,15 @@
 
 One line per instruction change. A change adds its lines under today's `## YYYY-MM-DD`
 heading, creating it at the top if missing. Each line reads `- <paths or area>: <reason in one sentence>`.
-When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
+When a change fixes an inbox entry, cite it as `F-<n>.<h4>` in the CHANGELOG line: report_issue.py prints it when the entry is filed, and `python3 ~/.claude/scripts/inbox_status.py cite F-<n>` (or `list` and top15.md) prints it for an existing entry. The installer closes it with `inbox_status.py sync-changelog` once the change is installed. Older lines cite I-xxx and C-xxx ids, which map to no entry.
 
 ## 2026-12-16
+- core/scripts/report_issue.py: new inbox entries get an id `F-<n>` (their line number) and no `read` field, the script prints the cite `F-<n>.<h4>`, a repeat of an open entry from the last 30 days is recorded as a recurrence line, and `--new` always files a new entry.
+- core/scripts/inbox_status.py: new script that closes inbox entries in status.jsonl, closes entries a CHANGELOG line cites, prints an entry's cite, lists the top open issues, and seeds the status file from the 2026-12-16 audit.
+- aisetup/cli.py: after a successful install or update, the installer runs `inbox_status.py sync-changelog` on the installed tree's CHANGELOG and writes the top-15 list to `<home>/feedback/top15.md` when it is missing, 7+ days old or older than status.jsonl; both use the home's feedback dir, and a failure or 30-second timeout prints one line and leaves the exit code alone.
+- .github/scripts/check_changelog.py: an added CHANGELOG line with a bare inbox cite `F-<n>` (no `.<h4>`) fails the check, because the installer cannot close it.
+- core/CLAUDE.md: report_issue.py prints the entry's cite or the open entry it recorded a repeat of; refile with `--new` for a different issue.
+- CHANGELOG.md: fixes cite inbox entries as `F-<n>.<h4>` (from report_issue.py or `inbox_status.py cite`), which the installer closes with `inbox_status.py sync-changelog`.
 - core/agents/implementer.md: the implementer gets a tool list (Bash, Read, Edit, Write, Grep, Glob, Monitor, TaskStop, ToolSearch, Context7), so it no longer carries every MCP tool and the deferred-tool list.
 - core/agents/reviewer.md, core/agents/judge.md: reviewer and fix decider start without CLAUDE.md, grep the repo's CLAUDE.md or AGENTS.md when a finding or fix turns on a convention, and write text a person reads in plain words; the reviewer flags new code that repeats a helper it sees, and the judge reads code-standards.md and matches existing patterns before it writes a fix spec or edits code.
 - core/agents/lens.md, core/agents/handoff-writer.md, core/agents/codex-wrap.md, core/skills/forge/references/forge-core.js, core/skills/forge/SKILL.md, core/skills/forge/references/cost-controls.md: forge's lens, handoff and Codex-wrapper steps run on their own agent files with a tool list; lens and codex-wrap load no CLAUDE.md.
