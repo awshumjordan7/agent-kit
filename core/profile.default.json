@@ -40,11 +40,12 @@
       "codex": {
         "roles": {
           "review": {"model": "gpt-6.3-astra", "effort": "xhigh", "maxToolCalls": 150, "maxToolOutputKB": 300, "toolOutputTokenLimit": 4000, "webSearch": "disabled", "mcp": false, "contract": "review"},
-          "plan-review": {"model": "gpt-6.3-astra", "effort": "xhigh", "maxToolCalls": 60, "maxToolOutputKB": 200, "toolOutputTokenLimit": 4000, "webSearch": "disabled", "mcp": false, "contract": "review"}
+          "plan-review": {"model": "gpt-6.3-astra", "effort": "xhigh", "maxToolCalls": 60, "maxToolOutputKB": 200, "toolOutputTokenLimit": 4000, "webSearch": "disabled", "mcp": false, "contract": "review", "finalizeOnCap": true}
         },
         "defaultRole": "review",
         "stallTimeoutSeconds": 300,
-        "lockWaitSeconds": 1800
+        "lockWaitSeconds": 1800,
+        "creditCooldownMinutes": 60
       },
       "gate": {},
       "workspace": ""

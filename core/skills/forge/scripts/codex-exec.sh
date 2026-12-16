@@ -41,9 +41,24 @@
 # can ask for the verdict with what Codex has. Per-call output is also truncated
 # by Codex itself via tool_output_token_limit. Web search and MCP servers are
 # disabled per role.
+# FINALIZE TURN: when codex.roles.<role>.finalizeOnCap is true (unset means true
+# for plan-review and false for every other role), a capped run with an empty
+# --out and a known thread gets ONE resume turn (3 tool calls, 32 KB, no handoff)
+# that asks for the answer from what Codex already read. The capped log is kept
+# as <log>.capped. On success the run exits 0 and the CODEX_OK line ends with
+# capped=<calls|kb>; otherwise it exits 76 with finalize=failed. A resume of a
+# killed turn can stall (the wedge named below); the finalize turn then holds the
+# lock until the stall timeout and exits 76. That cost is accepted.
 #
 # CREDITS: the "out of credits" error kills that session at once (exit 77,
 # CODEX_NO_CREDITS). A later start may retry after billing is fixed.
+#
+# USAGE LIMIT: a ChatGPT "usage limit" error kills that session (exit 80,
+# CODEX_USAGE_LIMIT until=<reset time>). The reset time is read from the error
+# text; when it cannot be read, codex.creditCooldownMinutes (default 60) is used.
+# The script writes <state dir>/usage-limit.json, and every later start/resume
+# for the same CODEX_HOME exits 80 "(from marker)" before opening a session until
+# that time, including runs waiting for the lock. Delete the marker to retry sooner.
 #
 # LOCK: sessions run one at a time by default (a credit failure then costs one
 # session, not three). A second start waits up to lockWaitSeconds, touching the
@@ -73,7 +88,8 @@
 # elapsed while still running; 64 usage error or codex not on PATH; 65 config error;
 # 69 not logged in (CODEX_NOT_LOGGED_IN); 75 stalled;
 # 76 budget exceeded; 77 out of credits; 78 lock timeout;
-# 79 context/tool-call handoff (CODEX_CONTEXT_HANDOFF).
+# 79 context/tool-call handoff (CODEX_CONTEXT_HANDOFF);
+# 80 ChatGPT usage limit (CODEX_USAGE_LIMIT, live or from the marker).
 #
 # Settings come from forge.config.json per --role; --model/--effort/--max-* flags
 # and FORGE_CODEX_MODEL / FORGE_CODEX_EFFORT / FORGE_CODEX_STALL_TIMEOUT override.
@@ -109,6 +125,7 @@ CONTRACT_FILE="$SKILL_DIR/references/codex-prompt-contract.md"
 STATE_DIR="${FORGE_CODEX_STATE_DIR:-$SKILL_DIR/.state}"
 LOCK_DIR="$STATE_DIR/session.lock"
 USAGE_LOG="$STATE_DIR/usage.log"
+USAGE_MARKER="$STATE_DIR/usage-limit.json"
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
 
 THREAD_FILE="" PROMPT_FILE="" LOG="" OUT="" INLINE_DIFF="" STATE_FILE=""
@@ -128,6 +145,7 @@ MAX_WAIT=270
 POLL_INTERVAL="${FORGE_CODEX_POLL_INTERVAL:-15}"
 WRITABLE_DIRS=()
 RESULT_WRITTEN=false
+CAPPED="" CAPPED_BY=""
 
 write_result() {
     local status=$1 code=$2 message=$3 stats
@@ -142,11 +160,11 @@ write_result() {
         --arg status "$status" --argjson code "$code" --arg message "$message" \
         --arg thread "$([ -s "$THREAD_FILE" ] && head -1 "$THREAD_FILE" || true)" \
         --arg role "$ROLE" --arg model "$MODEL" --argjson stats "$stats" \
-        --argjson max_handoffs "${MAX_HANDOFFS:-3}" \
+        --argjson max_handoffs "${MAX_HANDOFFS:-3}" --arg capped "$CAPPED" \
         '{status:$status,code:$code,message:$message,thread:$thread,max_handoffs:$max_handoffs,
           tool_calls:($stats.calls // 0),tool_output_kb:(($stats.bytes // 0) / 1024 | floor),
           tokens_in:($stats.usage.input_tokens // 0),tokens_out:($stats.usage.output_tokens // 0),
-          role:$role,model:$model}' >"$LOG.result.json"
+          role:$role,model:$model,capped:$capped}' >"$LOG.result.json"
     RESULT_WRITTEN=true
 }
 
@@ -232,7 +250,7 @@ command -v jq >/dev/null || { echo "error: jq is required" >&2; exit 64; }
 
 # ---------- event-log parsing (shared by watch/stats/start/resume) ----------
 # Each line is parsed on its own so a half-written last line is ignored.
-EMPTY_STATS='{"calls":0,"bytes":0,"nocredit":0,"completed":0,"errors":"","usage":{}}'
+EMPTY_STATS='{"calls":0,"bytes":0,"nocredit":0,"usagelimit":0,"limit_text":"","completed":0,"errors":"","usage":{}}'
 log_stats() {
     # $1 = log path. Prints one JSON object.
     if [ ! -f "$1" ]; then echo "$EMPTY_STATS"; return; fi
@@ -246,6 +264,8 @@ log_stats() {
           bytes: (tool_items | map(out_bytes) | add // 0),
           completed: ([.[] | select(.type == "item.completed" and .item.type != "reasoning")] | length),
           nocredit: (errs | map(select(test("out of credits"; "i"))) | length),
+          usagelimit: (errs | map(select(test("usage limit"; "i"))) | length),
+          limit_text: (errs | map(select(test("usage limit"; "i"))) | first // ""),
           errors: (errs | unique | join(" | ")),
           usage: ([.[] | select(.type == "turn.completed") | .usage] | last // {})
         }' 2>/dev/null || echo "$EMPTY_STATS"
@@ -460,7 +480,115 @@ fail() {
     echo "$*" >&2
     exit "$code"
 }
+
+# ---------- usage limit (exit 80) ----------
+reset_from_text() {
+    # $1 = limit text, $2 = cooldown minutes. Prints "reset_epoch reset_at source".
+    python3 - "$1" "$2" <<'PY'
+import re
+import sys
+from datetime import datetime, timedelta
+
+text, cooldown = sys.argv[1], int(sys.argv[2])
+now = datetime.now().astimezone()
+when = None
+start = text.find("try again at ")
+if start >= 0:
+    rest = text[start + len("try again at "):]
+    if "." in rest:
+        rest = rest[:rest.rfind(".")]
+    rest = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", rest.strip())
+    for fmt in ("%b %d, %Y %I:%M %p", "%B %d, %Y %I:%M %p"):
+        try:
+            when = datetime.strptime(rest, fmt).astimezone()
+            break
+        except ValueError:
+            pass
+    if when is None:
+        try:
+            clock = datetime.strptime(rest, "%I:%M %p")
+            # A clock time alone means today; never roll it to tomorrow.
+            when = datetime.combine(now.date(), clock.time()).astimezone()
+        except ValueError:
+            pass
+source = "parsed"
+if when is not None:
+    when += timedelta(seconds=60)  # the text drops seconds
+    if when <= now:
+        when, source = now + timedelta(minutes=2), "parsed_past"
+    elif when - now > timedelta(days=8):
+        when = None
+if when is None:
+    when, source = now + timedelta(minutes=cooldown), "cooldown"
+print(f"{int(when.timestamp())} {when.isoformat(timespec='seconds')} {source}")
+PY
+}
+usage_reset() {
+    # $1 = limit text. Prints "reset_epoch reset_at source"; never fails, so exit 80 is never lost.
+    local cooldown out="" epoch at
+    cooldown="$(resolve_config '.codex.creditCooldownMinutes' || true)"
+    case "$cooldown" in ''|*[!0-9]*) cooldown=60 ;; esac
+    out="$(reset_from_text "$1" "$cooldown" 2>/dev/null)" || out=""
+    if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
+    epoch=$(( $(date +%s) + cooldown * 60 ))
+    at=$(date -d "@$epoch" '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || date -r "$epoch" '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || echo "$epoch")
+    printf '%s %s cooldown\n' "$epoch" "$at"
+}
+exit_usage_limit() {
+    # $1 reset_epoch, $2 reset_at, $3 limit text, $4 message. Records the failure and exits 80.
+    { echo 80; echo "$4"; } >"$LOG.failed"
+    write_result failed 80 "$4"
+    if [ -f "$LOG.result.json" ]; then
+        jq --arg reset_at "$2" --argjson reset_epoch "$1" --arg limit_text "$3" \
+           '. + {reset_at:$reset_at,reset_epoch:$reset_epoch,limit_text:$limit_text}' \
+           "$LOG.result.json" >"$LOG.result.json.tmp" && mv "$LOG.result.json.tmp" "$LOG.result.json" || true
+    fi
+    echo "$4" >&2
+    exit 80
+}
+fail_usage_limit() {
+    # $1 = stats JSON of the log that shows the limit. Writes the marker and exits 80.
+    local text epoch at source tmp
+    text="$(stat_field "$1" .limit_text)"
+    read -r epoch at source <<<"$(usage_reset "$text")"
+    tmp="$USAGE_MARKER.tmp.$$"
+    if jq -n --argjson reset_epoch "$epoch" --arg reset_at "$at" --arg source "$source" \
+            --arg limit_text "$text" --arg codex_home "$CODEX_HOME_DIR" --arg log "$LOG" \
+            --arg written_at "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+            '{reset_epoch:$reset_epoch,reset_at:$reset_at,source:$source,limit_text:$limit_text,codex_home:$codex_home,log:$log,written_at:$written_at}' \
+            >"$tmp" 2>/dev/null && mv -f "$tmp" "$USAGE_MARKER"; then
+        :
+    else
+        rm -f "$tmp"
+        echo "warn: could not write usage-limit marker $USAGE_MARKER" >&2
+    fi
+    exit_usage_limit "$epoch" "$at" "$text" \
+        "CODEX_USAGE_LIMIT until=$at reset_epoch=$epoch source=$source $(usage_line "$1") marker=$USAGE_MARKER log=$LOG: $text"
+}
+check_usage_marker() {
+    # Exits 80 before any Codex session while a marker for this CODEX_HOME is active;
+    # deletes a marker that is past its reset time or cannot be parsed.
+    [ -f "$USAGE_MARKER" ] || return 0
+    local marker epoch
+    marker=$(jq -ce 'select((.reset_epoch | type) == "number") | {reset_epoch:(.reset_epoch | floor),reset_at:(.reset_at // ""),source:(.source // ""),limit_text:(.limit_text // ""),codex_home:(.codex_home // "")}' "$USAGE_MARKER" 2>/dev/null) || marker=""
+    if [ -z "$marker" ]; then
+        echo "warn: removing unreadable usage-limit marker $USAGE_MARKER" >&2
+        rm -f "$USAGE_MARKER"
+        return 0
+    fi
+    [ "$(stat_field "$marker" .codex_home)" = "$CODEX_HOME_DIR" ] || return 0
+    epoch=$(stat_field "$marker" .reset_epoch)
+    if [ "$(date +%s)" -ge "$epoch" ]; then
+        rm -f "$USAGE_MARKER"
+        return 0
+    fi
+    exit_usage_limit "$epoch" "$(stat_field "$marker" .reset_at)" "$(stat_field "$marker" .limit_text)" \
+        "CODEX_USAGE_LIMIT until=$(stat_field "$marker" .reset_at) reset_epoch=$epoch source=$(stat_field "$marker" .source) (from marker) marker=$USAGE_MARKER log=$LOG: $(stat_field "$marker" .limit_text)"
+}
+
 mkdir -p "$STATE_DIR"
+# Before the login check and before the thread file, --out or <prompt>.sent are touched.
+check_usage_marker
 
 if [ -n "$INLINE_DIFF" ] && [ ! -f "$INLINE_DIFF" ]; then
     fail 65 "CODEX_DIFF_INVALID: diff file not found: $INLINE_DIFF"
@@ -559,6 +687,8 @@ acquire_lock() {
     [ "$PARALLEL" = "true" ] && return 0
     local waited=0 announced=false owner create_failures=0
     while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+        # A queued run stops at once when the session ahead of it hit the usage limit.
+        check_usage_marker
         # A failed mkdir with no lock present means the folder is not writable (a sandbox,
         # say); another session may also have just released it, so retry briefly first.
         if [ ! -e "$LOCK_DIR" ]; then
@@ -591,6 +721,7 @@ acquire_lock() {
     LOCK_HELD=true
 }
 acquire_lock
+check_usage_marker
 
 # `codex exec resume` accepts only a subset of `codex exec`'s flags (no --sandbox,
 # --cd, or --color) — so: cwd is set by cd'ing here, sandbox goes through the -c
@@ -619,8 +750,8 @@ if [ "$MCP_ENABLED" != "true" ] && [ -f "$CODEX_HOME_DIR/config.toml" ]; then
 fi
 
 # Runs codex ($1 = start|resume) in the background and babysits it every
-# POLL_INTERVAL seconds: handoff (79), budget (76), credits (77), stall (75). Returns codex's
-# own exit code otherwise.
+# POLL_INTERVAL seconds: handoff (79), budget (76, with CAPPED_BY set to calls or kb),
+# credits (77), usage limit (80), stall (75). Returns codex's own exit code otherwise.
 kill_codex() {
     kill "$1" 2>/dev/null || true
     sleep 2
@@ -657,6 +788,10 @@ run_codex() {
         if [ "$(stat_field "$stats" .nocredit)" != "0" ]; then
             kill_codex "$pid"
             return 77
+        fi
+        if [ "$(stat_field "$stats" .usagelimit)" != "0" ]; then
+            kill_codex "$pid"
+            return 80
         fi
         calls=$(stat_field "$stats" .calls); bytes=$(stat_field "$stats" .bytes)
         thread_id="$(thread_id_from_log)"
@@ -704,6 +839,7 @@ run_codex() {
         fi
         if [ "$calls" -gt "$MAX_TOOL_CALLS" ] || [ "$bytes" -gt "$max_bytes" ]; then
             echo "warn: budget exceeded (tool_calls=$calls/$MAX_TOOL_CALLS tool_output_kb=$(( bytes / 1024 ))/$MAX_TOOL_OUTPUT_KB) — killing codex (pid $pid)" >&2
+            if [ "$calls" -gt "$MAX_TOOL_CALLS" ]; then CAPPED_BY=calls; else CAPPED_BY=kb; fi
             kill_codex "$pid"
             return 76
         fi
@@ -741,9 +877,15 @@ if [ "$rc" -eq 75 ] && [ "$(stat_field "$(log_stats "$LOG")" .completed)" -eq 0 
     run_codex start || rc=$?
 fi
 
-# A thread id is persisted on success and on a budget kill (so the caller can
-# resume and ask for the verdict); not after a credit failure or a wedge.
-if [ "$MODE" = "start" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 76 ] || [ "$rc" -eq 79 ]; }; then
+# A usage limit in the log wins over any return code, including 0 with an empty --out.
+if [ "$(stat_field "$(log_stats "$LOG")" .usagelimit)" != "0" ]; then
+    rc=80
+fi
+
+# A thread id is persisted on success, on a budget kill (so the caller can
+# resume and ask for the verdict) and on a usage limit (to resume after the
+# reset); not after a credit failure or a wedge.
+if [ "$MODE" = "start" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 76 ] || [ "$rc" -eq 79 ] || [ "$rc" -eq 80 ]; }; then
     THREAD_ID="$(thread_id_from_log)"
     if [ -n "$THREAD_ID" ] && [ "$THREAD_ID" != "null" ]; then
         printf '%s\n' "$THREAD_ID" >"$THREAD_FILE"
@@ -759,7 +901,47 @@ final_message_after_kill() {
     fi
 }
 
+# ---------- budget-cap finalize turn (see FINALIZE TURN in the header) ----------
+# role_cfg drops a configured false (jq's // empty), so read the key directly.
+FINALIZE_ON_CAP=""
+if [ -f "$CONFIG_FILE" ]; then
+    FINALIZE_ON_CAP="$(jq -r --arg r "$ROLE" '.codex.roles[$r].finalizeOnCap | if . == null then empty else tostring end' "$CONFIG_FILE" 2>/dev/null || true)"
+fi
+if [ -z "$FINALIZE_ON_CAP" ]; then
+    if [ "$ROLE" = "plan-review" ]; then FINALIZE_ON_CAP=true; else FINALIZE_ON_CAP=false; fi
+fi
+CAPPED_STATS=""
+if [ "$rc" -eq 76 ] && [ "$FINALIZE_ON_CAP" = "true" ] && [ ! -s "$OUT" ] && [ -s "$THREAD_FILE" ]; then
+    CAPPED_STATS="$(record_usage budget_exceeded)"
+    capped_by="$CAPPED_BY"
+    saved_calls=$MAX_TOOL_CALLS saved_kb=$MAX_TOOL_OUTPUT_KB
+    saved_handoff_context=$HANDOFF_CONTEXT_TOKENS saved_handoff_calls=$HANDOFF_TOOL_CALLS
+    mv -f "$LOG" "$LOG.capped" 2>/dev/null || true
+    mv -f "$LOG.stderr" "$LOG.stderr.capped" 2>/dev/null || true
+    echo "Your tool budget for this session is used up. Make no more tool calls. Give your answer now, in the output format the task asked for, from what you have already read, and list what you could not verify." >"$LOG.finalize-prompt.md"
+    SENT_PROMPT="$LOG.finalize-prompt.md"
+    MAX_TOOL_CALLS=3 MAX_TOOL_OUTPUT_KB=32 HANDOFF_CONTEXT_TOKENS=0 HANDOFF_TOOL_CALLS=0
+    echo "warn: budget cap ($capped_by) hit; running one finalize turn on the same thread" >&2
+    frc=0
+    run_codex resume || frc=$?
+    MAX_TOOL_CALLS=$saved_calls MAX_TOOL_OUTPUT_KB=$saved_kb
+    HANDOFF_CONTEXT_TOKENS=$saved_handoff_context HANDOFF_TOOL_CALLS=$saved_handoff_calls
+    if [ "$frc" -eq 80 ] || [ "$(stat_field "$(log_stats "$LOG")" .usagelimit)" != "0" ]; then
+        rc=80
+    elif [ "$frc" -eq 0 ] && [ -s "$OUT" ]; then
+        rc=0
+        CAPPED="$capped_by"
+    else
+        record_usage finalize_failed >/dev/null
+        final_message_after_kill
+        fail 76 "CODEX_BUDGET_EXCEEDED: role=$ROLE cap tool_calls=$MAX_TOOL_CALLS tool_output_kb=$MAX_TOOL_OUTPUT_KB; got $(usage_line "$CAPPED_STATS") finalize=failed rc=$frc. The prompt let Codex explore: inline the inputs and name file:line ranges. Thread ${THREAD_FILE} is kept. Log: $LOG.capped (finalize log: $LOG)"
+    fi
+fi
+
 case "$rc" in
+    80)
+        fail_usage_limit "$(record_usage usage_limit)"
+        ;;
     79)
         stats="$(record_usage handoff)"
         handoff_line="CODEX_CONTEXT_HANDOFF context=${HANDOFF_CONTEXT:-0} calls=${HANDOFF_CALLS:-0} handoff=$LOG.handoff.md"
@@ -811,10 +993,21 @@ if [ ! -s "$OUT" ]; then
     fail 1 "CODEX_FAILED codex exited 0 but wrote no final message to $OUT (run cut off?) errors=$(stat_field "$stats" .errors) $(usage_line "$stats")"
 fi
 
-stats="$(record_usage ok)"
-ok_line="CODEX_OK thread=$(cat "$THREAD_FILE") role=$ROLE model=$MODEL effort=$EFFORT sandbox=$SANDBOX $(usage_line "$stats") budget=${MAX_TOOL_CALLS}calls/${MAX_TOOL_OUTPUT_KB}kb"
+if [ -n "$CAPPED" ]; then
+    # Tool calls and KB add the capped and finalize logs; tokens come from the
+    # finalize log alone, because Codex reports them cumulatively per thread.
+    stats="$(record_usage ok_capped)"
+    stats="$(jq -c --argjson capped "$CAPPED_STATS" '.calls += ($capped.calls // 0) | .bytes += ($capped.bytes // 0)' <<<"$stats")"
+else
+    stats="$(record_usage ok)"
+fi
+ok_line="CODEX_OK thread=$(cat "$THREAD_FILE") role=$ROLE model=$MODEL effort=$EFFORT sandbox=$SANDBOX $(usage_line "$stats") budget=${MAX_TOOL_CALLS}calls/${MAX_TOOL_OUTPUT_KB}kb${CAPPED:+ capped=$CAPPED}"
 printf '%s\n' "$ok_line" >"$LOG.status"
 write_result ok 0 "$ok_line"
+if [ -n "$CAPPED" ]; then
+    jq --argjson stats "$stats" '. + {tool_calls:$stats.calls,tool_output_kb:(($stats.bytes / 1024) | floor)}' \
+       "$LOG.result.json" >"$LOG.result.json.tmp" && mv "$LOG.result.json.tmp" "$LOG.result.json"
+fi
 echo "$ok_line"
 echo "--- final message ---"
 cat "$OUT"

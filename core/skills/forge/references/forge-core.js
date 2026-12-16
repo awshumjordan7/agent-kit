@@ -625,9 +625,9 @@ async function codexFirstAttempts(prompt, opts) {
   let result = await agentT('codexWrap', prompt, opts)
   if (result) result.error = normalizedCodexError(result.error)
   await recordCodexHandoffs(result, opts.label)
+  // Tested before the codexInvoked branch: a usage-limit marker fast-fail runs no Codex and must not be retried.
+  if (result && result.error && /^(?:CODEX_DIFF_INVALID|CODEX_BUDGET_EXCEEDED|CODEX_NO_CREDITS|CODEX_HANDOFF_EXHAUSTED|CODEX_CONTEXT_HANDOFF|CODEX_USAGE_LIMIT)\b/.test(result.error)) return result
   if (result && result.codexInvoked === true && result.error) {
-    const terminalError = /^(?:CODEX_DIFF_INVALID|CODEX_BUDGET_EXCEEDED|CODEX_NO_CREDITS|CODEX_HANDOFF_EXHAUSTED|CODEX_CONTEXT_HANDOFF)\b/.test(result.error)
-    if (terminalError) return result
     await decide(`${opts.label} wrapper returned an error (${result.error.slice(0, 200)}); retrying once.`)
     result = await agentT('codexWrap', `${prompt}\nattempt=error-retry`, { ...opts, label: `${opts.label}-error-retry` })
     if (result) result.error = normalizedCodexError(result.error)
@@ -2394,7 +2394,7 @@ async function fullLane() {
       if ((configuredRole('review') || {}).provider !== 'claude' && state.review.failures.some(failure => failure.key === 'codex')) {
         // Cross-model review is the contract; never continue Claude-only.
         state.status = 'BLOCKED'
-        await decide(`CROSS-MODEL ASSERT FAILED: the Codex review did not run, so the run is BLOCKED instead of continuing with Claude-only findings. Nothing was pushed; the changes stay in ${PARAMS.projectDir}. Fix the cause named in the 'Codex review did not run' line above, then relaunch with resumeFromRunId and resumeAttempt raised by one.`)
+        await decide(`CROSS-MODEL ASSERT FAILED: the Codex review did not run, so the run is BLOCKED instead of continuing with Claude-only findings. Nothing was pushed; the changes stay in ${PARAMS.projectDir}. Fix the cause named in the 'Codex review did not run' line above, then relaunch with resumeFromRunId and resumeAttempt raised by one. When that line shows CODEX_USAGE_LIMIT, relaunch only after its until= time.`)
         return state
       }
       if (state.review.unresolvedDisputes.length) state.needsJudge = true
@@ -2478,7 +2478,7 @@ async function reviewLane() {
     return { status: 'BLOCKED', context, review, convergence: null, ship: null, gate: null, implement: null }
   }
   if ((configuredRole('review') || {}).provider !== 'claude' && review.failures.some(failure => failure.key === 'codex')) {
-    await decide('CROSS-MODEL ASSERT FAILED: the Codex review did not run, so the review lane is BLOCKED instead of continuing Claude-only. Fix the cause named in the \'Codex review did not run\' line above, then relaunch with resumeFromRunId and resumeAttempt raised by one.')
+    await decide('CROSS-MODEL ASSERT FAILED: the Codex review did not run, so the review lane is BLOCKED instead of continuing Claude-only. Fix the cause named in the \'Codex review did not run\' line above, then relaunch with resumeFromRunId and resumeAttempt raised by one. When that line shows CODEX_USAGE_LIMIT, relaunch only after its until= time.')
     return { status: 'BLOCKED', context, review, convergence: null, ship: null, gate: null, implement: null }
   }
   if (review.unresolvedDisputes.length) return { needsJudge: true, context, review }
