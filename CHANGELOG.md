@@ -5,6 +5,8 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
 ## 2026-12-16
+- core/skills/forge/scripts/codex-exec.sh: code reviews paste up to 1,200,000 characters of the diff inline (was 160,000); a longer diff is still cut at that limit.
+- core/skills/forge/scripts/gate.sh: a Python file under `tests/` not named like a pytest test module (conftest.py, fakes) now runs its tests folder instead of being passed alone to pytest, which collected nothing.
 - core/skills/forge/scripts/build-plan-review-prompt.sh, aisetup/profile.py, core/profile.default.json, docs/overlay.md: plan reviews track rounds per plan or unit, count a round once its rulings file is written, and cap them (`thresholds.planReviewRounds`, default 3, `--extra-round` with the user's words).
 - core/skills/forge/scripts/build-plan-review-prompt.sh, core/skills/forge/references/plan-review-prompt-delta.md, core/skills/forge/references/codex-prompt-contract.md: rounds after the first send only the changes, the sections they touch and an outline, carry every earlier rulings file, and ask the reviewer to confirm accepted findings were fixed; the builder prints the Codex start and watch commands.
 - core/agents/plan-reviewer.md: a Claude plan reviewer (Fable) joins Codex on round 1 and replaces it when Codex is out.
