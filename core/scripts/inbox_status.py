@@ -192,7 +192,7 @@ def cmd_cite(args: argparse.Namespace) -> int:
     for value in args.ids:
         n = entry_number(value, entries)
         if n is None:
-            print(f"{value} names no inbox entry")
+            print(f"{value} names no inbox entry", file=sys.stderr)
             missing = True
         else:
             print(f"{cite(n, lines[n - 1])}  {opening(entries[n])}")

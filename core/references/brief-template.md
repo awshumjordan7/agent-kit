@@ -8,6 +8,7 @@ OUTPUT: <exact shape and length. scout, locator and security-advisor always get 
 ```
 
 Size BOUNDARIES so the work fits about 40 tool calls; a larger question is two briefs.
+A brief that asks an agent to wait gives the done-file, pid or port and names one Bash call (Bash timeout 600000) on `bash ~/.claude/scripts/wait_for.sh --file <file>` (or `--pid <n>`, `--port <n>`), which prints `done` or `not yet`. Use `--gone '<regex>'` only when no file, pid or port exists. Never write `pgrep -f`, `pkill -f` or `ps | grep` on a string the waiting command contains: it matches its own shell and never ends.
 A Workflow script enforces the reply length in OUTPUT: give each `agent()` call a schema whose `lines` array has `maxItems` equal to that length, and the runtime rejects a longer reply so the agent resubmits. An Agent-tool spawn has no schema, so its length stays advisory.
 
 A sub-agent's Write tool refuses `.md` names that start with `report`, `summary`, `findings` or `analysis`, so OUTPUT files use the `recon-`, `result-`, `capture-` or `locate-` prefixes.

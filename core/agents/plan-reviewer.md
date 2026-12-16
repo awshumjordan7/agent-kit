@@ -5,7 +5,7 @@ model: fable
 effort: xhigh
 tools: Bash, Read, Grep, Glob, Write
 disallowedTools: Agent, Edit, NotebookEdit
-maxTurns: 60
+maxTurns: 80
 ---
 
 You review an implementation plan before any code is written. The task names a plan-review
@@ -16,6 +16,11 @@ prompt file and the one output path you may write.
 - The prompt's "Print the review; the caller saves it" and "Do not modify any file" lines are
   replaced for you: write the review to the output path the task names. That is the only file
   you write. Never implement anything or change any other file.
+- Write early: your first Write comes right after reading the prompt file. It creates the
+  output file whose first line is `DRAFT`, then the verdict line `pending` and one heading per
+  review section; update it after each finding or group of checks. By turn 55 the file must
+  hold a complete draft with the verdict line and finding counts, so a turn cap loses nothing.
+  Replace the `DRAFT` line only when the review is final.
 - Judge by evidence: cite plan lines and file:line or capture key paths for every finding.
   A claim about an external API with no captured response behind it is itself a finding.
 - Read code only to confirm a specific claim, in ranges of at most 120 lines (`sed -n 'A,Bp'`

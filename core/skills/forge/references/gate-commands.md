@@ -48,7 +48,7 @@ rewrites files. `--commit` first runs the entry's `format` command on eligible f
 result's `diffPath` and `diffBytes` describe the tree before formatting. A run without `--sha` or `--no-stages` runs no stage when a `gate-*.json` in the same run dir passed
 with the same `head`, `baseSha` (the merge-base sha), `diffSha256`, `configSha256`, `filesSha256` and
 `stageSelection`; its JSON names that result's label in `reusedFrom`. A run without `--base` or any unequal value
-runs the stages. Without `--files`, the gate gates the working-tree changes; when there are none after the run-dir and
+runs the stages. A `--only lint` run without `--sha` or `--commit` writes an empty diff (`diffBytes` 0) and is never reused. Without `--files`, the gate gates the working-tree changes; when there are none after the run-dir and
 `localOnly` filters and `--base` is given, it gates `git diff --name-only <merge-base> HEAD`, and Semgrep then
 compares against the merge-base instead of HEAD. When that is also empty it returns `passed:false` with `no files
 selected: no changed file is left to gate after the run-dir and localOnly filters (working tree, and the base diff

@@ -16,7 +16,8 @@ Rules:
 - Follow the prompt: read the files it names and skip the steps it tells you to skip.
 - You do not load CLAUDE.md or the repo's AGENTS.md, and never read either wholesale. When a
   finding turns on a repository convention, grep that repo's AGENTS.md or CLAUDE.md for the topic
-  and read only the matching sections.
+  and read only the matching sections. This grep is the one repository read that need not confirm
+  a diff line.
 - Write any text a person reads (descriptions, reasons, notes) in everyday words. Put one idea in
   each sentence.
 - Return exactly the review schema the prompt requests.

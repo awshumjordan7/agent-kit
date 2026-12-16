@@ -48,7 +48,25 @@ while (($#)); do
       shift
       (($#)) && [[ $1 != --* ]] || die 'gate.sh: --files requires at least one path'
       while (($#)) && [[ $1 != --* ]]; do
-        IFS=',' read -r -a file_parts <<<"$1"
+        # Split only at commas outside parentheses, so a note like "b.txt (new, 2 lines)" stays whole.
+        file_parts=()
+        file_part=''
+        paren_depth=0
+        file_arg=$1
+        for ((char_index = 0; char_index < ${#file_arg}; char_index++)); do
+          char=${file_arg:char_index:1}
+          case $char in
+            '(') paren_depth=$((paren_depth + 1)) ;;
+            ')') if ((paren_depth > 0)); then paren_depth=$((paren_depth - 1)); fi ;;
+          esac
+          if [[ $char == ',' ]] && ((paren_depth == 0)); then
+            file_parts+=("$file_part")
+            file_part=''
+          else
+            file_part+=$char
+          fi
+        done
+        file_parts+=("$file_part")
         for file_part in ${file_parts[@]+"${file_parts[@]}"}; do
           file_part="${file_part#"${file_part%%[![:space:]]*}"}"
           file_part="${file_part%"${file_part##*[![:space:]]}"}"
@@ -98,6 +116,15 @@ if $no_stages; then
   $only_given && die 'gate.sh: --no-stages conflicts with --only'
   # Matches no stage name, so every stage is skipped and reported in `skipped`.
   only_stages='none'
+fi
+
+# A lint-only check (no --commit or --sha) needs no diff: it writes an empty one and is never reused.
+lint_only=false
+if $only_given && [[ -z $commit_message && -z $sha ]]; then
+  lint_only=true
+  for requested_stage in "${requested_stages[@]}"; do
+    [[ $requested_stage == lint ]] || lint_only=false
+  done
 fi
 
 stage_enabled() {
@@ -598,7 +625,11 @@ fi
 if ((${#files[@]})); then
   diff_command+=(--files "${files[@]}")
 fi
-"${diff_command[@]}" >/dev/null || die 'gate.sh: cannot build diff'
+if $lint_only; then
+  : >"$run_dir/gate-$label.diff"
+else
+  "${diff_command[@]}" >/dev/null || die 'gate.sh: cannot build diff'
+fi
 
 gate_checkout=''
 semgrep_base_rev=HEAD
@@ -778,7 +809,8 @@ attempt_tool() {
 record_failure() {
   local tool=$1
   local summary=$2
-  local log="$run_dir/gate-$label-$tool.log"
+  # Optional third argument names the log, so two failures of one tool keep separate logs.
+  local log="$run_dir/gate-$label-${3:-$tool}.log"
   printf '%s\n' "$summary" >"$log"
   printf '%s\t1\t0\t%s\n' "$tool" "$log" >>"$results_file"
 }
@@ -882,7 +914,7 @@ if [[ $worktree_mode == true && $no_stages != true ]]; then
     worktree_warning='warning: worktree without worktree commands; docker forms may target the main checkout'
     record_command "$worktree_warning"
     if [[ "$tests_command $lint_command $typecheck_command $migrations_command" == *'docker exec'* ]]; then
-      record_failure gate.sh "$worktree_warning"
+      record_failure gate.sh "$worktree_warning" gate.sh-worktree
     fi
   fi
 fi
@@ -894,7 +926,7 @@ if [[ $no_stages != true && $files_given != true && -z $commit_message ]] && (($
     if $allow_empty; then
       record_command 'no files selected (--allow-empty)'
     else
-      record_failure gate.sh 'no files selected: no changed file is left to gate after the run-dir and localOnly filters (working tree, and the base diff when --base is given)'
+      record_failure gate.sh 'no files selected: no changed file is left to gate after the run-dir and localOnly filters (working tree, and the base diff when --base is given)' gate.sh-empty
       only_stages='none'
     fi
   fi
@@ -905,7 +937,7 @@ $files_from_base && record_command "files: base diff $base_sha..HEAD"
 # file list and the stage selection all match; anything missing or unequal runs the stages. --sha
 # runs are left out because their saved diff is not the diff of the gated commit.
 reuse_file=''
-if [[ $no_stages != true && -z $sha ]]; then
+if [[ $no_stages != true && -z $sha && $lint_only != true ]]; then
   reuse_file="$state_prefix-reuse.json"
   reused_from=$(python3 - "$repo" "$run_dir" "$label" "$entry_file" "$files_file" "$only_stages" "$skip_tests" "$reuse_file" "$base_sha" <<'PY'
 import glob

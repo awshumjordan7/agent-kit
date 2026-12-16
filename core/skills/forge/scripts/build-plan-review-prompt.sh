@@ -182,7 +182,7 @@ for name in [item for item in rulings_arg.split("\n") if item]:
     extra_rulings.append(path)
 
 
-FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})")
+FENCE_OPEN = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 # "Phase <id>" naming one phase: no other digit before the colon, the closing ** or the end, so a range or
 # list such as "Phase 1-3" or "Phase 2 and 3" belongs to no single phase and is kept.
 ONE_PHASE = r"Phase ([A-Za-z]*[0-9]+)(?![A-Za-z0-9])[^:*\d]*(?::|\*\*|\Z)"
@@ -260,7 +260,7 @@ def cut_unit(text, unit_id, source=None):
             emit(row)
         if dropped:
             state["omitted"] += dropped
-            note(f"({dropped} rows for other phases omitted.)")
+            note(f"({dropped} row{'' if dropped == 1 else 's'} for other phases omitted.)")
         table.clear()
 
     fence = None

@@ -281,6 +281,7 @@ def _doctor(args: argparse.Namespace) -> int:
         command.append("--quiet")
     if args.fix:
         command.append("--fix")
+    sys.stdout.flush()
     completed = subprocess.run(command, check=False)
     if not args.quiet:
         profile_path = args.layers_root / "profile.json"
@@ -350,6 +351,7 @@ def _update(args: argparse.Namespace) -> int:
     except (UpdateError, McpError, OSError) as error:
         print(f"agent-kit: {error}", file=sys.stderr)
         return 6
+    sys.stdout.flush()
     doctor = subprocess.run(
         [
             sys.executable,
@@ -371,16 +373,20 @@ def _update(args: argparse.Namespace) -> int:
 def _run_inbox_step(label: str, arguments: list[str], feedback: Path) -> bool:
     command = [sys.executable, str(REPO_ROOT / "core/scripts/inbox_status.py"), *arguments]
     env = {**os.environ, "FEEDBACK_DIR": str(feedback)}
+    sys.stdout.flush()
     try:
         completed = subprocess.run(command, check=False, env=env, timeout=INBOX_STEP_TIMEOUT)
     except subprocess.TimeoutExpired:
-        print(f"agent-kit: inbox {label} timed out after {INBOX_STEP_TIMEOUT}s; skipped")
+        print(
+            f"agent-kit: inbox {label} timed out after {INBOX_STEP_TIMEOUT}s; skipped",
+            file=sys.stderr,
+        )
         return False
     except OSError as error:
-        print(f"agent-kit: inbox {label} could not start: {error}")
+        print(f"agent-kit: inbox {label} could not start: {error}", file=sys.stderr)
         return False
     if completed.returncode:
-        print(f"agent-kit: inbox {label} failed (exit {completed.returncode})")
+        print(f"agent-kit: inbox {label} failed (exit {completed.returncode})", file=sys.stderr)
         return False
     return True
 
@@ -411,7 +417,7 @@ def _sync_inbox(home: Path, profile: dict[str, Any]) -> None:
     try:
         stale = _top15_stale(top15, feedback / "status.jsonl")
     except OSError as error:
-        print(f"agent-kit: inbox list could not check {top15}: {error}")
+        print(f"agent-kit: inbox list could not check {top15}: {error}", file=sys.stderr)
         return
     if stale and _run_inbox_step("list", ["list", "--top", "15", "--out", str(top15)], feedback):
         print(f"Inbox top 15: {top15}")

@@ -8,11 +8,13 @@ this file explains them so nobody re-derives (or relaxes) them by accident.
 
 A Codex session gets its inputs inline and a numeric budget. It reads the repository only to
 confirm a named `file:line`, with ranged reads. It never gets "read these files in full".
-Stall timeout is 300 s (`stallTimeoutSeconds`), the same for the run and `watch`. A session counts
+Stall timeout is 600 s (`stallTimeoutSeconds`; installed configs keep 300 until it is merged into them by hand), the same for the run and `watch`. A session counts
 as stalled only when neither its event log nor its Codex rollout file (which grows with reasoning)
 changed for that long. Each `watch` call restarts the idle count, so its own stall exit (75) needs
 `--max-wait` above the stall timeout (`CODEX_STARTED` prints `--max-wait 2400`); the run's
 watchdog, which kills a stalled session and writes `<log>.failed`, is the primary stall detector.
+A stall mid-work with no answer written gets one finish-now resume on the same thread before exit 75,
+and `watch` keeps waiting while `<log>.rescue` exists; startup `error` items do not count as progress.
 `watch` runs in the foreground as one bare Bash call. On exit 10 the caller calls it again,
 until it prints `WATCH_RESULT`.
 

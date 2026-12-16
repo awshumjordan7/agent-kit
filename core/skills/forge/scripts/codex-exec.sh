@@ -78,12 +78,20 @@
 # --stall, then FORGE_CODEX_STALL_TIMEOUT, then codex.stallTimeoutSeconds, then 600 s.
 # Each watch call restarts the idle count, so watch's own stall exit (75) needs --max-wait above
 # the stall timeout (CODEX_STARTED prints --max-wait 2400). The start/resume watchdog, which kills
-# a stalled session and writes <log>.failed, is the primary stall detector.
+# a stalled session and writes <log>.failed, is the primary stall detector: watch's own threshold
+# is the stall timeout plus 60 s, and watch keeps waiting while <log>.rescue names a live pid (the
+# watchdog writes its pid there before the kill; the run removes it when its recovery ends and on exit).
 # On a start/resume stall:
-#   - stall at ZERO progress (no non-reasoning item.completed events — the resume-wedge
-#     signature): the process is killed, the log rotated to <log>.stalled, and the
-#     SAME prompt retried ONCE as a fresh session. Prompts must be self-contained.
-#   - stall mid-work: no auto-retry; exits 75 for the caller to triage.
+#   - answer already written (--out non-empty): counts as finished; the answer is kept.
+#   - stall at ZERO progress (no item.completed events other than reasoning and startup
+#     error items — the resume-wedge signature): the process is killed, the log rotated to
+#     <log>.stalled, and the SAME prompt retried ONCE as a fresh session. Prompts must be
+#     self-contained.
+#   - stall mid-work with a known thread: ONE "finish now" resume on the same thread (the
+#     finalize turn's caps), the stalled log kept as <log>.stalled. Only a zero exit with a fresh
+#     answer succeeds (CODEX_OK ... resumed=stall); 77 and 80 keep their codes; anything else
+#     exits 75. CODEX_STALLED names the recovery that ran (finish-now, fresh-retry or none) and
+#     its exit code; the caller reports it and does not retry.
 #
 # Every finished run appends one line to <state>/usage.log and prints usage in
 # the CODEX_OK line. Codex reports usage cumulatively per thread in exec mode, so
@@ -154,6 +162,7 @@ POLL_INTERVAL="${FORGE_CODEX_POLL_INTERVAL:-15}"
 WRITABLE_DIRS=()
 RESULT_WRITTEN=false
 CAPPED="" CAPPED_BY="" CAPPED_STATS=""
+STALLED_STATS="" RESUMED="" RECOVERY=none RECOVERY_RC=""
 
 write_result() {
     local status=$1 code=$2 message=$3 stats
@@ -167,6 +176,10 @@ write_result() {
     # After a finalize turn, tool calls and KB also count the capped log.
     if [ -n "$CAPPED" ] && [ -n "$CAPPED_STATS" ]; then
         stats="$(jq -c --argjson capped "$CAPPED_STATS" '.calls += ($capped.calls // 0) | .bytes += ($capped.bytes // 0)' <<<"$stats")"
+    fi
+    # After a finish-now stall resume, they also count the stalled log.
+    if [ -n "$STALLED_STATS" ]; then
+        stats="$(jq -c --argjson stalled "$STALLED_STATS" '.calls += ($stalled.calls // 0) | .bytes += ($stalled.bytes // 0)' <<<"$stats")"
     fi
     jq -n \
         --arg status "$status" --argjson code "$code" --arg message "$message" \
@@ -227,6 +240,9 @@ terminal_cleanup() {
     if [[ "$MODE" = "start" || "$MODE" = "resume" ]] && [ "$FOREGROUND" = "true" ] && [ "$RESULT_WRITTEN" != "true" ]; then
         write_result failed "$rc" "codex-exec.sh exited with code $rc" 2>/dev/null || true
     fi
+    if [[ "$MODE" = "start" || "$MODE" = "resume" ]] && [ "$FOREGROUND" = "true" ] && [ -n "$LOG" ]; then
+        rm -f "$LOG.rescue" 2>/dev/null || true
+    fi
 }
 trap terminal_cleanup EXIT
 
@@ -274,7 +290,7 @@ log_stats() {
         {
           calls: (tool_items | length),
           bytes: (tool_items | map(out_bytes) | add // 0),
-          completed: ([.[] | select(.type == "item.completed" and .item.type != "reasoning")] | length),
+          completed: ([.[] | select(.type == "item.completed" and .item.type != "reasoning" and .item.type != "error")] | length),
           nocredit: (errs | map(select(test("out of credits"; "i"))) | length),
           usagelimit: (errs | map(select(test("hit your usage limit"; "i"))) | length),
           limit_text: (errs | map(select(test("hit your usage limit"; "i"))) | first // ""),
@@ -358,20 +374,24 @@ if [ "$MODE" = "watch" ]; then
         echo "error: watch requires --log and --out" >&2
         exit 64
     fi
+    # The run's watchdog decides stalls while it lives: watch waits 60 s longer, so it cannot
+    # exit 75 before the run writes <log>.rescue or <log>.failed.
+    STALL_TIMEOUT=$(( STALL_TIMEOUT + 60 ))
     start_ts=$(date +%s)
     rollout_file="$(find_rollout "$(thread_id_from_log)")"
     stall_reset "$rollout_file"
     while :; do
-        if [ -s "$OUT" ] && [ -s "$LOG.result.json" ]; then
-            echo "WATCH_DONE out=$OUT"
-            echo "WATCH_RESULT $LOG.result.json"
-            [ ! -f "$LOG.status" ] || cat "$LOG.status"
-            exit 0
-        fi
+        # A failure is checked first, and only a successful result counts as done.
         if [ -f "$LOG.failed" ]; then
             code=$(head -1 "$LOG.failed" | tr -dc '0-9')
             echo "WATCH_FAILED $(tail -n +2 "$LOG.failed")" >&2
             exit "${code:-1}"
+        fi
+        if [ -s "$OUT" ] && [ -s "$LOG.result.json" ] && jq -e '.status == "ok"' "$LOG.result.json" >/dev/null 2>&1; then
+            echo "WATCH_DONE out=$OUT"
+            echo "WATCH_RESULT $LOG.result.json"
+            [ ! -f "$LOG.status" ] || cat "$LOG.status"
+            exit 0
         fi
         elapsed=$(( $(date +%s) - start_ts ))
         if [ "$elapsed" -ge "$MAX_WAIT" ]; then
@@ -380,7 +400,11 @@ if [ "$MODE" = "watch" ]; then
         fi
         sleep "$POLL_INTERVAL"
         rollout_file="$(find_rollout "$(thread_id_from_log)")"
-        if stall_tick "$rollout_file"; then
+        if [ -f "$LOG.rescue" ] && kill -0 "$(cat "$LOG.rescue" 2>/dev/null)" 2>/dev/null; then
+            # The run is recovering from its own stall. A marker left by a killed run is ignored,
+            # so the stall check below still ends the watch.
+            stall_reset "$rollout_file"
+        elif stall_tick "$rollout_file"; then
             echo "WATCH_STALLED no event-log or rollout change for ${STALL_TIMEOUT}s (log=$LOG)" >&2
             exit 75
         fi
@@ -473,7 +497,7 @@ LOG=$(abspath "$LOG"); OUT=$(abspath "$OUT")
 STATE_FILE=$(abspath "$STATE_FILE")
 [ -z "$INLINE_DIFF" ] || INLINE_DIFF=$(abspath "$INLINE_DIFF")
 mkdir -p "$(dirname "$LOG")"
-rm -f "$LOG.failed"
+rm -f "$LOG.failed" "$LOG.rescue"
 if [ ! -f "$PROMPT_FILE" ]; then
     echo "error: prompt file not found: $PROMPT_FILE" >&2
     exit 64
@@ -906,6 +930,8 @@ run_codex() {
         fi
         if stall_tick "$rollout_file"; then
             echo "warn: no event-log or rollout change for ${STALL_TIMEOUT}s — killing stalled codex (pid $pid)" >&2
+            # Keeps a concurrent watch waiting while this run (its pid) recovers; removed when the recovery ends.
+            echo $$ >"$LOG.rescue"
             kill_codex "$pid"
             return 75
         fi
@@ -925,6 +951,12 @@ record_usage() {
 rc=0
 run_codex "$MODE" || rc=$?
 
+# A stall after Codex already wrote its answer counts as finished.
+if [ "$rc" -eq 75 ] && [ -s "$OUT" ]; then
+    echo "warn: stalled after writing its answer; keeping $OUT" >&2
+    rc=0
+fi
+
 if [ "$rc" -eq 75 ] && [ "$(stat_field "$(log_stats "$LOG")" .completed)" -eq 0 ]; then
     # Zero-progress stall: the classic wedge (most often a resume of a thread whose
     # previous turn died abnormally). Nothing was done, so a fresh retry is safe.
@@ -934,9 +966,43 @@ if [ "$rc" -eq 75 ] && [ "$(stat_field "$(log_stats "$LOG")" .completed)" -eq 0 
     mv -f "$LOG.stderr" "$LOG.stderr.stalled" 2>/dev/null || true
     rm -f "$THREAD_FILE"
     MODE="start"
+    RECOVERY=fresh-retry
     rc=0
     run_codex start || rc=$?
+    RECOVERY_RC=$rc
 fi
+
+# ---------- stall finish-now resume (see STALL WATCHDOG in the header) ----------
+# A mid-work stall with no answer: one resume on the same thread that asks for the
+# answer from what Codex already read, with the finalize turn's caps. At most once.
+if [ "$rc" -eq 75 ] && [ "$RECOVERY" = "none" ] && [ -s "$THREAD_FILE" ]; then
+    STALLED_STATS="$(record_usage stalled)"
+    saved_calls=$MAX_TOOL_CALLS saved_kb=$MAX_TOOL_OUTPUT_KB
+    saved_handoff_context=$HANDOFF_CONTEXT_TOKENS saved_handoff_calls=$HANDOFF_TOOL_CALLS
+    mv -f "$LOG" "$LOG.stalled" 2>/dev/null || true
+    mv -f "$LOG.stderr" "$LOG.stderr.stalled" 2>/dev/null || true
+    rm -f "$OUT"
+    echo "Your session stalled before you answered. Make no more tool calls unless one is essential. Give your final answer now, in the output format the task asked for, from what you have already read, and list what you could not verify." >"$LOG.finish-prompt.md"
+    SENT_PROMPT="$LOG.finish-prompt.md"
+    MAX_TOOL_CALLS=3 MAX_TOOL_OUTPUT_KB=32 HANDOFF_CONTEXT_TOKENS=0 HANDOFF_TOOL_CALLS=0
+    echo "warn: stalled mid-work; running one finish-now resume on the same thread" >&2
+    RECOVERY=finish-now
+    frc=0
+    run_codex resume || frc=$?
+    MAX_TOOL_CALLS=$saved_calls MAX_TOOL_OUTPUT_KB=$saved_kb
+    HANDOFF_CONTEXT_TOKENS=$saved_handoff_context HANDOFF_TOOL_CALLS=$saved_handoff_calls
+    RECOVERY_RC=$frc
+    if [ "$frc" -eq 0 ] && [ -s "$OUT" ]; then
+        rc=0
+        RESUMED=stall
+    elif [ "$frc" -eq 77 ] || [ "$frc" -eq 80 ]; then
+        rc=$frc
+    else
+        rc=75
+    fi
+fi
+[ -n "$RECOVERY_RC" ] || RECOVERY_RC=$rc
+rm -f "$LOG.rescue"
 
 # A usage limit in the log wins over any return code, including 0 with an empty --out.
 if [ "$(stat_field "$(log_stats "$LOG")" .usagelimit)" != "0" ]; then
@@ -1029,8 +1095,8 @@ case "$rc" in
         fail 76 "CODEX_BUDGET_EXCEEDED: role=$ROLE cap tool_calls=$MAX_TOOL_CALLS tool_output_kb=$MAX_TOOL_OUTPUT_KB; got $(usage_line "$stats"). The prompt let Codex explore: inline the inputs and name file:line ranges. Thread ${THREAD_FILE} is kept; a resume may ask for the verdict with what it has. Log: $LOG"
         ;;
     75)
-        record_usage stalled >/dev/null
-        fail 75 "CODEX_STALLED: no event-log or rollout change for ${STALL_TIMEOUT}s (fresh retry attempted only for zero-progress stalls). Log: $LOG — if progress was made before the stall, triage manually rather than blindly restarting."
+        if [ "$RECOVERY" = "finish-now" ]; then record_usage finish_now_failed >/dev/null; else record_usage stalled >/dev/null; fi
+        fail 75 "CODEX_STALLED: no event-log or rollout change for ${STALL_TIMEOUT}s; recovery=$RECOVERY rc=$RECOVERY_RC. Log: $LOG${STALLED_STATS:+ (stalled log: $LOG.stalled)} — the wrapper already ran its recovery; report it and do not retry."
         ;;
     0) ;;
     *)
@@ -1059,10 +1125,14 @@ if [ -n "$CAPPED" ]; then
     # finalize log alone, because Codex reports them cumulatively per thread.
     stats="$(record_usage ok_capped)"
     stats="$(jq -c --argjson capped "$CAPPED_STATS" '.calls += ($capped.calls // 0) | .bytes += ($capped.bytes // 0)' <<<"$stats")"
+elif [ -n "$RESUMED" ]; then
+    # Same aggregation after a finish-now stall resume; write_result sums the stalled log too.
+    stats="$(record_usage ok_resumed)"
+    stats="$(jq -c --argjson stalled "$STALLED_STATS" '.calls += ($stalled.calls // 0) | .bytes += ($stalled.bytes // 0)' <<<"$stats")"
 else
     stats="$(record_usage ok)"
 fi
-ok_line="CODEX_OK thread=$(cat "$THREAD_FILE") role=$ROLE model=$MODEL effort=$EFFORT sandbox=$SANDBOX $(usage_line "$stats") budget=${MAX_TOOL_CALLS}calls/${MAX_TOOL_OUTPUT_KB}kb${CAPPED:+ capped=$CAPPED}"
+ok_line="CODEX_OK thread=$(cat "$THREAD_FILE") role=$ROLE model=$MODEL effort=$EFFORT sandbox=$SANDBOX $(usage_line "$stats") budget=${MAX_TOOL_CALLS}calls/${MAX_TOOL_OUTPUT_KB}kb${CAPPED:+ capped=$CAPPED}${RESUMED:+ resumed=$RESUMED}"
 printf '%s\n' "$ok_line" >"$LOG.status"
 write_result ok 0 "$ok_line"
 if [ -n "$CAPPED" ]; then
