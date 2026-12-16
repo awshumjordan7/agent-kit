@@ -43,7 +43,7 @@
           "plan-review": {"model": "gpt-6.3-astra", "effort": "xhigh", "maxToolCalls": 120, "maxToolOutputKB": 320, "toolOutputTokenLimit": 4000, "webSearch": "disabled", "mcp": false, "contract": "review", "finalizeOnCap": true}
         },
         "defaultRole": "review",
-        "stallTimeoutSeconds": 300,
+        "stallTimeoutSeconds": 600,
         "lockWaitSeconds": 1800,
         "creditCooldownMinutes": 60
       },

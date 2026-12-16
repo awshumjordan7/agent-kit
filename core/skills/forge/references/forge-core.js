@@ -719,7 +719,8 @@ async function codexFirstAttempts(prompt, opts) {
   if (result) result.error = normalizedCodexError(result.error)
   await recordCodexHandoffs(result, opts.label)
   // Tested before the codexInvoked branch: a usage-limit marker fast-fail runs no Codex and must not be retried.
-  if (result && result.error && /^(?:CODEX_DIFF_INVALID|CODEX_BUDGET_EXCEEDED|CODEX_NO_CREDITS|CODEX_HANDOFF_EXHAUSTED|CODEX_CONTEXT_HANDOFF|CODEX_USAGE_LIMIT)\b/.test(result.error)) return result
+  // CODEX_STALLED is terminal: the wrapper already ran its own stall recovery.
+  if (result && result.error && /^(?:CODEX_DIFF_INVALID|CODEX_BUDGET_EXCEEDED|CODEX_NO_CREDITS|CODEX_HANDOFF_EXHAUSTED|CODEX_CONTEXT_HANDOFF|CODEX_USAGE_LIMIT|CODEX_STALLED)\b/.test(result.error)) return result
   if (result && result.codexInvoked === true && result.error) {
     await decide(`${opts.label} wrapper returned an error (${result.error.slice(0, 200)}); retrying once.`)
     result = await agentT('codexWrap', `${prompt}\nattempt=error-retry`, { ...opts, label: `${opts.label}-error-retry` })
