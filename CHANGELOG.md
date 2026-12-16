@@ -5,6 +5,8 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite it as `F-<n>.<h4>` in the CHANGELOG line: report_issue.py prints it when the entry is filed, and `python3 ~/.claude/scripts/inbox_status.py cite F-<n>` (or `list` and top15.md) prints it for an existing entry. The installer closes it with `inbox_status.py sync-changelog` once the change is installed. Older lines cite I-xxx and C-xxx ids, which map to no entry.
 
 ## 2026-12-16
+- core/skills/forge/scripts/build-plan-review-prompt.sh: `--unit` also omits, outside `## Phases`, other phases' bold-labelled blocks and table rows, so unit plan-review prompts and their excerpt packs shrink (gerbus B1b: ~500 KB per unit).
+- core/skills/forge/SKILL.md: step 3 says what a unit omits and how a large plan labels its per-phase rules, scenarios and test rows.
 - core/scripts/handoff.py: the successor opens where the old session lives (app, then a new window in the same tmux session, then Mac Ghostty, then a Windows Terminal tab retried once on the vsock error); WSL is also detected from `/proc/sys/kernel/osrelease`, which works inside tmux (inbox F-276.77a2).
 - core/scripts/handoff.py, core/references/state-template.md: the "DONE in Next" notice fires only for DONE used as a status tag (leading `DONE:`, `[DONE]`, `(DONE)`, or a trailing `- DONE`), not for the word inside a sentence (inbox F-382.5224).
 - core/skills/forge/references/forge-core.js: an implementer result whose `error` is junk (`{}`, `{{null}}`, `{"":null}`, `null`, empty text) no longer fails the run, Workflow `args` that arrive as a JSON string are parsed, and a gate with no files selected ends the run BLOCKED without a fix loop (inbox F-424.00d3, F-383.6157, F-64.d538).
