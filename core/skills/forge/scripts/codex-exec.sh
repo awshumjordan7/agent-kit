@@ -123,6 +123,8 @@ SKILL_DIR="${FORGE_CODEX_EXEC_SKILL_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 CONFIG_FILE="$SKILL_DIR/forge.config.json"
 CONTRACT_FILE="$SKILL_DIR/references/codex-prompt-contract.md"
 STATE_DIR="${FORGE_CODEX_STATE_DIR:-$SKILL_DIR/.state}"
+if state_dir=$(drive_path "$STATE_DIR"); then STATE_DIR="$state_dir"; fi
+case "$STATE_DIR" in /*|[A-Za-z]:/*) ;; *) STATE_DIR="$PWD/$STATE_DIR" ;; esac
 LOCK_DIR="$STATE_DIR/session.lock"
 USAGE_LOG="$STATE_DIR/usage.log"
 USAGE_MARKER="$STATE_DIR/usage-limit.json"
@@ -145,7 +147,7 @@ MAX_WAIT=270
 POLL_INTERVAL="${FORGE_CODEX_POLL_INTERVAL:-15}"
 WRITABLE_DIRS=()
 RESULT_WRITTEN=false
-CAPPED="" CAPPED_BY=""
+CAPPED="" CAPPED_BY="" CAPPED_STATS=""
 
 write_result() {
     local status=$1 code=$2 message=$3 stats
@@ -155,6 +157,10 @@ write_result() {
         stats="$(log_stats "$LOG")"
     else
         stats='{"calls":0,"bytes":0,"usage":{}}'
+    fi
+    # After a finalize turn, tool calls and KB also count the capped log.
+    if [ -n "$CAPPED" ] && [ -n "$CAPPED_STATS" ]; then
+        stats="$(jq -c --argjson capped "$CAPPED_STATS" '.calls += ($capped.calls // 0) | .bytes += ($capped.bytes // 0)' <<<"$stats")"
     fi
     jq -n \
         --arg status "$status" --argjson code "$code" --arg message "$message" \
@@ -264,8 +270,8 @@ log_stats() {
           bytes: (tool_items | map(out_bytes) | add // 0),
           completed: ([.[] | select(.type == "item.completed" and .item.type != "reasoning")] | length),
           nocredit: (errs | map(select(test("out of credits"; "i"))) | length),
-          usagelimit: (errs | map(select(test("usage limit"; "i"))) | length),
-          limit_text: (errs | map(select(test("usage limit"; "i"))) | first // ""),
+          usagelimit: (errs | map(select(test("hit your usage limit"; "i"))) | length),
+          limit_text: (errs | map(select(test("hit your usage limit"; "i"))) | first // ""),
           errors: (errs | unique | join(" | ")),
           usage: ([.[] | select(.type == "turn.completed") | .usage] | last // {})
         }' 2>/dev/null || echo "$EMPTY_STATS"
@@ -926,11 +932,11 @@ if [ "$rc" -eq 76 ] && [ "$FINALIZE_ON_CAP" = "true" ] && [ ! -s "$OUT" ] && [ -
     run_codex resume || frc=$?
     MAX_TOOL_CALLS=$saved_calls MAX_TOOL_OUTPUT_KB=$saved_kb
     HANDOFF_CONTEXT_TOKENS=$saved_handoff_context HANDOFF_TOOL_CALLS=$saved_handoff_calls
+    CAPPED="$capped_by"
     if [ "$frc" -eq 80 ] || [ "$(stat_field "$(log_stats "$LOG")" .usagelimit)" != "0" ]; then
         rc=80
     elif [ "$frc" -eq 0 ] && [ -s "$OUT" ]; then
         rc=0
-        CAPPED="$capped_by"
     else
         record_usage finalize_failed >/dev/null
         final_message_after_kill

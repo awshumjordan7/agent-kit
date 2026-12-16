@@ -11,6 +11,7 @@ When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELO
 - core/skills/forge/references (forge-core.js, codex-wrapper.md, codex-prompt-contract.md, cost-controls.md): forge treats a usage limit as terminal and says to relaunch after the reset time.
 - core/skills/forge/scripts/build-plan-review-prompt.sh: plan reviews put the plan's own cites first in a merged 240 KB excerpt pack and list the cites left out.
 - core/skills/forge (references/plan-review-prompt.md, references/plan-review-prompt-short.md): plan reviews give a verdict per check and end with a "Not checked" list.
+- core/profile.default.json: plan reviews default to 120 Codex tool calls and 320 KB of tool output.
 - core/skills/forge (scripts/build-plan-review-prompt.sh, SKILL.md, references/build-lane.md), core/references/change-outside-forge.md: plan reviews accept `--rulings` for settled points and `--unit <phase>` for one phase at a time.
 - core/skills/forge (gate.sh, forge-core.js, references/gate-commands.md, references/build-lane.md): gate entries can name a `format` command with `formatExtensions`, which forge's phase and fix-round commits run on eligible files before staging, so those files no longer fail format-only checks.
 

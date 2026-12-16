@@ -10,7 +10,8 @@
 # --rulings (repeatable) fills PRIOR RULINGS with points the plan author already ruled on; a relative
 # path resolves against the run dir. --unit reviews one phase of plan.md: other phase bodies are
 # omitted, and the files are plan-review-prompt-<id>.md, excerpts-<id>.md and plan-review-<id>.md.
-# Prints CODEX_LIMIT_ACTIVE when a Codex usage-limit marker is active, and still builds the prompt.
+# Prints CODEX_LIMIT_ACTIVE when a Codex usage-limit marker for this CODEX_HOME is active, and still
+# builds the prompt.
 
 set -euo pipefail
 
@@ -68,6 +69,7 @@ python3 - "$RUN_DIR" "$REPO_DIR" "$REPO_NAME" "$RECON_FILE" "$CHECKS_FILE" "$MAX
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -94,14 +96,12 @@ def read(path):
 plan_text = read(plan_file)
 recon_is_plan = os.path.realpath(recon_file) == os.path.realpath(plan_file)
 
-# --rulings: a relative path resolves against the run dir, as --recon does.
+# --rulings: a relative path resolves against the run dir only.
 rulings_parts = []
 for name in [item for item in rulings_arg.split("\n") if item]:
-    path = name
-    if not os.path.isabs(name) and os.path.isfile(os.path.join(run_dir, name)):
-        path = os.path.join(run_dir, name)
+    path = name if os.path.isabs(name) else os.path.join(run_dir, name)
     if not os.path.isfile(path):
-        print(f"error: rulings file not found: {name}", file=sys.stderr)
+        print(f"error: rulings file not found: {path}", file=sys.stderr)
         sys.exit(64)
     rulings_parts.append(f"#### {os.path.basename(path)}\n{read(path).strip()}")
 if rulings_parts:
@@ -158,12 +158,16 @@ if unit:
     )
 
 # Finding refs. A full ref is path.ext:N or path.ext:A-B, optionally followed by a comma list of
-# more ranges. A bare :N or :A-B attaches to the last full path.ext named earlier in its section.
+# more ranges. A bare :N or :A-B attaches to the last path named earlier in its section that has a
+# "/" or a line range; a bare cite must start a line or follow "(", whitespace or ",", so JSON such
+# as "key":0 is not a cite. In the comma list a lone number must end the item (", 2 call sites" is prose).
 RANGE = r"[0-9]+(?:-[0-9]+)?"
+MORE_ITEM = r"(?:[0-9]+-[0-9]+(?![0-9])|[0-9]+(?=[,);\].]|$))"
 TOKEN = re.compile(
     rf"(?P<path>[A-Za-z0-9_./-]+\.[A-Za-z]{{1,5}})(?![A-Za-z])"
-    rf"(?::(?P<range>{RANGE})(?![0-9])(?P<more>(?:,[ \t]*{RANGE}(?![0-9]))*))?"
-    rf"|(?<![A-Za-z0-9_./-]):(?P<bare>{RANGE})(?![0-9])"
+    rf"(?::(?P<range>{RANGE})(?![0-9])(?P<more>(?:,[ \t]*{MORE_ITEM})*))?"
+    rf"|(?:^|(?<=[(\s,])):(?P<bare>{RANGE})(?![0-9])",
+    re.MULTILINE,
 )
 HEADING = re.compile(r"^#{1,6}\s", re.MULTILINE)
 
@@ -175,12 +179,17 @@ def find_refs(text):
         last_path = None
         for match in TOKEN.finditer(text[begin:end]):
             if match.group("path"):
-                last_path = match.group("path")
-                if last_path.startswith("./"):
-                    last_path = last_path[2:]
+                path = match.group("path")
+                if path.startswith("./"):
+                    path = path[2:]
                 if match.group("range"):
-                    refs.append((last_path, match.group("range")))
-                    refs += [(last_path, item.strip()) for item in match.group("more").split(",") if item.strip()]
+                    last_path = path
+                    refs.append((path, match.group("range")))
+                    refs += [(path, item.strip()) for item in match.group("more").split(",") if item.strip()]
+                elif "/" in path:
+                    last_path = path
+            elif int(match.group("bare").split("-")[0]) == 0:
+                continue
             elif last_path:
                 refs.append((last_path, match.group("bare")))
             else:
@@ -192,7 +201,7 @@ plan_refs, unattached = find_refs(reviewed_plan)
 recon_refs = []
 if not short and not (unit and recon_is_plan):
     recon_refs, recon_unattached = find_refs(read(recon_file))
-    if not unit:
+    if not unit and not recon_is_plan:
         unattached += recon_unattached
 
 
@@ -210,30 +219,45 @@ plan_refs = dedupe(plan_refs, seen)
 recon_refs = dedupe(recon_refs, seen)
 
 resolved_cache = {}
+repo_files = None
+
+
+def list_repo_files():
+    # Tracked files only, so copies under ignored dirs (.workflow/, worktrees) do not make a
+    # bare filename ambiguous. Outside git, walk the tree and skip dot dirs and node_modules.
+    global repo_files
+    if repo_files is None:
+        try:
+            listed = subprocess.run(["git", "-C", repo_dir, "ls-files", "-z"], capture_output=True, check=True)
+            repo_files = [name for name in listed.stdout.decode("utf-8", errors="replace").split("\0") if name]
+        except (OSError, subprocess.CalledProcessError):
+            repo_files = []
+            for root, dirs, files in os.walk(repo_dir):
+                dirs[:] = [name for name in dirs if not name.startswith(".") and name != "node_modules"]
+                repo_files += [os.path.relpath(os.path.join(root, name), repo_dir) for name in files]
+    return repo_files
 
 
 def resolve_path(path):
-    # An exact repo path, else a unique */<path> match outside node_modules, .git and .venv.
-    # The exact path must stay inside the repo once symlinks and .. are resolved, because the
-    # file is inlined into a prompt sent to another model; an absolute path would bypass repo_dir.
+    # An exact repo path, else the one repo file whose path ends with /<path>. The result must stay
+    # inside the repo once symlinks and .. are resolved, because the file is inlined into a prompt
+    # sent to another model; an absolute path would bypass repo_dir.
     if path in resolved_cache:
         return resolved_cache[path]
+    def inside(name):
+        full = os.path.realpath(os.path.join(repo_dir, name))
+        return full.startswith(os.path.realpath(repo_dir) + os.sep) and os.path.isfile(full)
+
     result = None
-    full = os.path.realpath(os.path.join(repo_dir, path))
-    if full.startswith(os.path.realpath(repo_dir) + os.sep) and os.path.isfile(full):
+    if inside(path):
         result = path
     else:
-        matches = []
-        for root, dirs, files in os.walk(repo_dir):
-            dirs[:] = [name for name in dirs if name not in ("node_modules", ".git", ".venv")]
-            for name in files:
-                full = os.path.join(root, name)
-                if full.endswith("/" + path):
-                    matches.append(os.path.relpath(full, repo_dir))
-            if len(matches) > 1:
-                break
-        if len(matches) == 1:
+        matches = [name for name in list_repo_files() if name == path or name.endswith("/" + path)]
+        if len(matches) == 1 and inside(matches[0]):
             result = matches[0]
+    if result is not None:
+        # One key per file, so an absolute cite and its relative spelling share one excerpt.
+        result = os.path.relpath(os.path.realpath(os.path.join(repo_dir, result)), os.path.realpath(repo_dir))
     resolved_cache[path] = result
     return result
 
@@ -252,6 +276,7 @@ def lines_of(path):
 
 
 not_found = []
+over_cap = []
 
 
 def ranges_for(refs):
@@ -272,7 +297,10 @@ def ranges_for(refs):
         if start > total or start > end:
             not_found.append(f"{raw}:{rng}")
             continue
-        end = min(end, total, start + LINE_CAP - 1)
+        end = min(end, total)
+        if end - start + 1 > LINE_CAP:
+            over_cap.append(f"{path}:{start + LINE_CAP}-{end} (over {LINE_CAP} lines)")
+            end = start + LINE_CAP - 1
         by_file.setdefault(path, []).append((start, end, order))
     return by_file
 
@@ -324,8 +352,12 @@ for _, path, start, end in plan_pieces:
     written += size
 
 tail = []
-if skipped or unit_skipped:
-    tail.append(f"Not inlined (excerpt budget {max_kb} KB): {', '.join(skipped + unit_skipped)}")
+if skipped:
+    tail.append(f"Not inlined (excerpt budget {max_kb} KB): {', '.join(skipped)}")
+if over_cap:
+    tail.append(f"Not inlined: {', '.join(dict.fromkeys(over_cap))}")
+if unit_skipped:
+    tail.append(f"Not inlined (outside this unit): {', '.join(unit_skipped)}")
 if not_found:
     tail.append(f"Not found: {', '.join(not_found)}")
 if unattached:
@@ -378,7 +410,8 @@ if os.path.isfile(marker):
     try:
         with open(marker, encoding="utf-8") as handle:
             data = json.load(handle)
-        if int(data.get("reset_epoch", 0)) > time.time():
+        codex_home = os.environ.get("CODEX_HOME") or f"{os.environ.get('HOME', '')}/.codex"
+        if data.get("codex_home") == codex_home and int(data.get("reset_epoch", 0)) > time.time():
             print(f"CODEX_LIMIT_ACTIVE until={data.get('reset_at', '')} marker={marker}")
     except (OSError, ValueError, TypeError, AttributeError):
         pass
