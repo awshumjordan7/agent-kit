@@ -5,6 +5,13 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite its id (I-xxx or C-xxx) in the CHANGELOG line.
 
 ## 2026-12-16
+- core/skills/forge/scripts/codex-exec.sh: a ChatGPT usage limit now exits 80 `CODEX_USAGE_LIMIT` with its reset time.
+- core/skills/forge/scripts/codex-exec.sh: a shared marker makes later Codex runs fail before starting a session until the reset time.
+- core/skills/forge/scripts/codex-exec.sh, core/profile.default.json: a plan review killed at its budget cap gets one finalize turn that writes the review from what Codex already read (`finalizeOnCap`).
+- core/skills/forge/references (forge-core.js, codex-wrapper.md, codex-prompt-contract.md, cost-controls.md): forge treats a usage limit as terminal and says to relaunch after the reset time.
+- core/skills/forge/scripts/build-plan-review-prompt.sh: plan reviews put the plan's own cites first in a merged 240 KB excerpt pack and list the cites left out.
+- core/skills/forge (references/plan-review-prompt.md, references/plan-review-prompt-short.md): plan reviews give a verdict per check and end with a "Not checked" list.
+- core/skills/forge (scripts/build-plan-review-prompt.sh, SKILL.md, references/build-lane.md), core/references/change-outside-forge.md: plan reviews accept `--rulings` for settled points and `--unit <phase>` for one phase at a time.
 - core/skills/forge (gate.sh, forge-core.js, references/gate-commands.md, references/build-lane.md): gate entries can name a `format` command with `formatExtensions`, which forge's phase and fix-round commits run on eligible files before staging, so those files no longer fail format-only checks.
 
 ## 2026-12-14

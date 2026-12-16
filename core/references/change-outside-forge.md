@@ -11,6 +11,9 @@ These steps apply to a main-session edit, a `worker` change, or an `implementer`
    `~/.claude/skills/forge/scripts/build-plan-review-prompt.sh --run-dir <run dir> --repo-dir <repo>` and the
    `plan-review` role. For a small, low-risk change, the plan has the short shape (forge SKILL.md step 2) and
    the script runs with `--short`; when the reviewer answers `NOT SMALL`, write the full plan and review that.
+   A later review round passes the earlier rulings with `--rulings <file>`; a plan too big for one review
+   runs once per phase with `--unit <phase id>`. When the script prints `CODEX_LIMIT_ACTIVE` or Codex exits 80,
+   do not start Codex before the until= time.
    Then wait for the user's go. When the plan has a `## Changelog` section, write
    `<run dir>/user-ok.md` with the user's approval quoted word for word and the date, as forge does (forge SKILL.md step 4).
 4. **Code review, with or without a plan.** After the change, run
