@@ -13,7 +13,9 @@ These steps apply to a main-session edit, a `worker` change, or an `implementer`
    the script runs with `--short`; when the reviewer answers `NOT SMALL`, write the full plan and review that.
    Launch the reviewers the builder's `PLAN_REVIEWERS` line names (the builder only prints them), write the round's
    rulings file at the printed `rulings_out` path after each fold of a tracked round (`--short` prints none), and stop at the round cap, as forge SKILL.md step 3 says; a plan too big for one review
-   runs once per phase with `--unit <phase id>`. When the script prints `CODEX_LIMIT_ACTIVE` or Codex exits 80,
+   is split into separate plans, or reviewed once per phase with `--unit <phase id>` only after the user's OK
+   (`--big-plan-ok "<the user's words>"`). On exit 68 (`PLAN_TOO_LARGE`, `UNIT_NEEDS_OK` or `PLAN_GREW`), follow
+   forge SKILL.md step 3, and pass the `PLAN_REVIEWERS` line's `claude_effort` as described there. When the script prints `CODEX_LIMIT_ACTIVE` or Codex exits 80,
    do not start Codex before the until= time.
    Then wait for the user's go. When the plan has a `## Changelog` section, write
    `<run dir>/user-ok.md` with the user's approval quoted word for word and the date, as forge does (forge SKILL.md step 4).

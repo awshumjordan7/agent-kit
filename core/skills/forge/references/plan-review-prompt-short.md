@@ -10,7 +10,7 @@ PRIOR RULINGS lists points the plan author already ruled on. Do not raise a rule
 
 Output. Print the review; the caller saves it to {{OUT_PATH}}:
 - First line, the verdict: PLAN OK | NEEDS CHANGES | NOT SMALL. Answer NOT SMALL when (c) fails.
-- Then at most five numbered findings, one or two sentences each, with file:line.
+- Then at most five numbered findings, one or two sentences each, with file:line. Report only a gap that would make the built code wrong or make a stated acceptance criterion fail, plus a failed check (a)-(d).
 - Then one line for each check (a)-(d) and for each extra check: check name, verdict (holds | fails | could not verify), evidence.
 - Last, `Not checked:` each check, cite or claim you did not verify, with the reason, or `Not checked: none`.
 No praise, no summary of the plan, and no request for a section a short plan leaves out. Do not modify any file.

@@ -17,7 +17,7 @@ Check P (paths). Check every file, directory, and run-directory path the plan sa
 
 Output format. Print the review; the caller saves it to {{OUT_PATH}}:
 - One line verdict: PLAN OK | PLAN NEEDS CHANGES | PLAN WRONG.
-- Findings as a numbered list. Each: severity (CRITICAL | HIGH | MEDIUM | LOW), file:line evidence (for plan text, the line in {{COPY_PATH}}), what fails or is wrong, the concrete fix. CRITICAL only for something that makes the plan wrong. Report every issue you find, at any severity; the caller filters. Set severity honestly rather than dropping a minor finding.
+- Findings as a numbered list. Each: severity (CRITICAL | HIGH | MEDIUM | LOW), file:line evidence (for plan text, the line in {{COPY_PATH}}), what fails or is wrong, the concrete fix. CRITICAL only for something that makes the plan wrong. Report only a gap that would make the built code wrong or make a stated acceptance criterion fail, plus a failed T, S or P check. Style, wording, structure preferences and nice-to-haves are not findings; leave them out.
 - `Checks:` one line for each of T, S and P and each numbered check above: check id, verdict (holds | fails | could not verify | not re-checked), evidence. Give every line, even when there are no findings.
 - A short "Already exists, reuse instead" list if any.
 - Last, `Not checked:` each change, check, cite or claim you did not verify, with the reason (budget, no excerpt, out of scope). Write `Not checked: none` only when you verified everything.

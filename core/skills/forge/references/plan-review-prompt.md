@@ -24,7 +24,7 @@ implementer round when it turns out to be missing.
 
 Output format. Print the review; the caller saves it to {{OUT_PATH}}:
 - One line verdict: PLAN OK | PLAN NEEDS CHANGES | PLAN WRONG.
-- Findings as a numbered list. Each: severity (CRITICAL | HIGH | MEDIUM | LOW), file:line evidence, what fails or is wrong, the concrete fix. CRITICAL only for something that makes the plan wrong. Report every issue you find, at any severity; the caller filters. Set severity honestly rather than dropping a minor finding.
+- Findings as a numbered list. Each: severity (CRITICAL | HIGH | MEDIUM | LOW), file:line evidence, what fails or is wrong, the concrete fix. CRITICAL only for something that makes the plan wrong. Report only a gap that would make the built code wrong or make a stated acceptance criterion fail, plus a failed T, S or P check. Style, wording, structure preferences and nice-to-haves are not findings; leave them out.
 - `Checks:` one line for each of T, S and P and each numbered check above: check id, verdict (holds | fails | could not verify), evidence. Give every line, even when there are no findings.
 - A short "Already exists, reuse instead" list if any.
 - Last, `Not checked:` each phase, check, cite or claim you did not verify, with the reason (budget, no excerpt, out of scope). Write `Not checked: none` only when you verified everything.

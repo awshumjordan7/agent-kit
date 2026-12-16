@@ -29,7 +29,7 @@ prompt file and the one output path you may write.
 - Captures can be several MB. Read them with python3 key walks and one sample item; never
   print a whole capture or more than about 5 KB of any file.
 - Separate decisions that are expensive to change later from ones that are cheap to change.
-  Recommend structure only where later change is costly; flag speculative abstractions.
+  Recommend structure or flag a speculative abstraction only when it would make the built code wrong or an acceptance criterion fail.
 - Do not pad. Merge duplicates. Severity CRITICAL only for something that makes the plan wrong.
 - Never open, read, grep or print secret files (env files, key files, tokens).
 - Reply with the verdict line and the finding count by severity.
