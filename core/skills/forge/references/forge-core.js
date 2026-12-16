@@ -899,13 +899,29 @@ function gateCommand(label) {
 const NO_GATES_RULE = 'This personal repository has no tests or gates. Do not plan or run tests, lint, typecheck, migrations, or Semgrep commands.'
 
 // label is the gate label forge calls after the agent returns; null means forge gates a commit
-// itself (the phase loop), so the agent runs no checks. field names the result field for gate
-// outcomes ('' = summary and unverified, 'notes' for the applier).
-function agentGateInstruction(label, field = '') {
+// itself (the phase loop), so the agent runs no checks except, for a phased implementer (phase set)
+// whose gate entry has a lint command, the lint stage on its own files. field names the result field
+// for gate outcomes ('' = summary and unverified, 'notes' for the applier).
+function agentGateInstruction(label, field = '', phase = null) {
   if (configuredGateMode() === 'none') return NO_GATES_RULE
-  if (!label) return 'Do not run gate.sh, tests, lint, typecheck, migrations, or Semgrep commands: forge gates this work itself after you return.'
+  if (!label) return (phase && phaseLintInstruction(phase)) || 'Do not run gate.sh, tests, lint, typecheck, migrations, or Semgrep commands: forge gates this work itself after you return.'
   const dir = PARAMS.runDir
   return `Run the gate as your last step, after your final edit, with exactly this command and Bash timeout=600000: \`${gateCommand(label)}\`. Do not add --files, --only or --sha. ${BARE_CALL_RULE} Never run tests, lint, typecheck, migrations or Semgrep any other way, never run, copy, or wrap a command from forge.config.json, and never source env files yourself. It prints JSON (also saved as ${dir}/gate-${label}.json); a failing stage's last log lines are in failures[].summary, and each stage's full log is ${dir}/gate-${label}-<stage>.log (tests: gate-${label}-tests-1.log, -2, ... one per tests command in commands). When passed is false, fix what failures[] reports and run the same command again, at most three runs in total; then return and list what still fails ${field ? `in ${field}` : 'under unverified'}. If a call times out, the gate did not finish: read the last lines of ${dir}/gate-${label}-tests-*.log, report tests as unverified (gate timeout) in ${field || 'summary'}, and do not retry in the foreground. Forge runs the same command after you return and reuses your passing result when the tree has not changed. Copy the final pytest summary line from the last lines of each tests log into ${field || 'summary'} (or state that commands shows tests skipped).`
+}
+
+// A phased implementer lints its own files with the gate's lint stage, so a lint error is fixed in
+// its turn instead of failing the phase gate. Returns '' when the gate entry has no lint command.
+function phaseLintInstruction(phase) {
+  const entry = configuredGateEntry()
+  const worktreeLint = entry.worktree && typeof entry.worktree === 'object' ? entry.worktree.lint : ''
+  if (!entry.lint && !worktreeLint) return ''
+  const label = `lint-phase-${phase.id}`
+  const log = `${PARAMS.runDir}/gate-${label}-lint.log`
+  const extensions = Array.isArray(entry.formatExtensions) ? entry.formatExtensions.join(', ') : ''
+  const formatRule = entry.format && extensions
+    ? ` A failure that only reports formatting of ${extensions} files (such as \`would reformat\`) needs no fix, and do not list it under unverified: the phase commit formats those files.`
+    : ''
+  return `Do not run tests, typecheck, migrations or Semgrep, and do not run the full gate: forge gates this phase's commit after you return. As your last step, after your final edit, lint every file you list in filesChanged with exactly this command and Bash timeout=600000, each changed path relative to the project directory as its own argument after --files: \`${gateCommand(label)} --only lint --files <path> [<path> ...]\`. ${BARE_CALL_RULE} Never run lint any other way, and never run, copy, or wrap a command from forge.config.json. It prints JSON; a failing stage's last log lines are in failures[].summary, and the full log is ${log}. Skip the lint when you changed no file. If the command exits 2 with no JSON, correct the paths from its stderr line and run it again; that counts toward the three runs. If the script exits 75 (GATE_BUSY), run exactly the same command again, at most 12 times, then report lint as unverified (gate busy); busy repeats do not count toward the three runs. When passed is false, fix what failures[] reports and run the same command again, at most three runs in total; then list what still fails under unverified. Fix only failures in files you changed in this phase; list any other failure under unverified with its file, and do not edit that file. If a call times out, the lint did not finish: read the last lines of ${log}, report lint as unverified (gate timeout), and do not retry in the foreground.${formatRule}`
 }
 
 function phaseScope(phase) {
@@ -956,9 +972,9 @@ function implement(phase = null) {
   const label = `implement${suffix}`
   const scope = phaseScope(phase)
   const progressFile = `${PARAMS.runDir}/impl-progress-${phase ? phase.id : 'main'}.md`
-  // A phased plan gates each phase commit with --sha, which gate.sh never reuses, so the
-  // implementer runs no gate there and forge's per-phase gate is the one check.
-  const gate = agentGateInstruction(phase ? null : 'gate')
+  // A phased plan gates each phase commit with --sha, which gate.sh never reuses, so the phased
+  // implementer runs only the lint stage on its own files; forge's per-phase gate is still the full check.
+  const gate = phase ? agentGateInstruction(null, '', phase) : agentGateInstruction('gate')
   const testRule = configuredGateMode() === 'none' || phase ? '' : ' When tests did not run, say why under unverified (for example, gate timeout). This repository requires tests, so a skip is never by choice.'
   return claudeImplement(`${planRef(phase)}\n\nImplement this confirmed Forge plan in ${PARAMS.projectDir}. ${scope ? `${scope} ` : ''}Never commit or ship. ${gate}${testRule} Report live-dependent capabilities under unverified. Set error only when the work failed; put notes, workarounds and skipped checks in summary or unverified. Keep the progress file ${progressFile} current (sections Done, In progress, Remaining, Notes) and return it as progressFile; return status DONE when the work is complete, or PARTIAL after a context-guard handoff.`,
     { label, phase: 'Implement', schema: IMPL_RESULT, agentType: 'implementer' }, progressFile)
