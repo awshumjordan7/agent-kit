@@ -5,6 +5,8 @@ heading, creating it at the top if missing. Each line reads `- <paths or area>: 
 When a change fixes an inbox entry, cite it as `F-<n>.<h4>` in the CHANGELOG line: report_issue.py prints it when the entry is filed, and `python3 ~/.claude/scripts/inbox_status.py cite F-<n>` (or `list` and top15.md) prints it for an existing entry. The installer closes it with `inbox_status.py sync-changelog` once the change is installed. Older lines cite I-xxx and C-xxx ids, which map to no entry.
 
 ## 2026-12-16
+- core/skills/forge/scripts/build-plan-review-prompt.sh: `--unit` also omits, outside `## Phases`, other phases' bold-labelled blocks and table rows, so unit plan-review prompts and their excerpt packs shrink (gerbus B1b: ~500 KB per unit).
+- core/skills/forge/SKILL.md: step 3 says what a unit omits and how a large plan labels its per-phase rules, scenarios and test rows.
 - core/scripts/report_issue.py: new inbox entries get an id `F-<n>` (their line number) and no `read` field, the script prints the cite `F-<n>.<h4>`, a repeat of an open entry from the last 30 days is recorded as a recurrence line, and `--new` always files a new entry.
 - core/scripts/inbox_status.py: new script that closes inbox entries in status.jsonl, closes entries a CHANGELOG line cites, prints an entry's cite, lists the top open issues, and seeds the status file from the 2026-12-16 audit.
 - aisetup/cli.py: after a successful install or update, the installer runs `inbox_status.py sync-changelog` on the installed tree's CHANGELOG and writes the top-15 list to `<home>/feedback/top15.md` when it is missing, 7+ days old or older than status.jsonl; both use the home's feedback dir, and a failure or 30-second timeout prints one line and leaves the exit code alone.

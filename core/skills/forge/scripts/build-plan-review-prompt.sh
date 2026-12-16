@@ -18,8 +18,9 @@
 # relative path resolves against the run dir. Rounds past thresholds.planReviewRounds (default 3) exit 67
 # unless --extra-round passes the user's words. --redo rebuilds the last round after a plan edit when its
 # review was never sent. --since <file> adopts a plan reviewed before round tracking (needs --rulings).
-# --unit reviews one phase of plan.md: other phase bodies are omitted, and the prompt and excerpts are
-# plan-review-prompt-<id>.md and excerpts-<id>.md.
+# --unit reviews one phase of plan.md: other phase bodies are omitted, and outside ## Phases so are blocks
+# under another phase's bold **Phase <id> ...** label line and table rows whose first cell names another
+# phase. The prompt and excerpts are plan-review-prompt-<id>.md and excerpts-<id>.md.
 # Prints CODEX_LIMIT_ACTIVE when a Codex usage-limit marker for this CODEX_HOME is active, then
 # PLAN_REVIEW_ROUND (not for --short), PLAN_REVIEWERS, START and WATCH when Codex reviews, and
 # PLAN_REVIEW_PROMPT.
@@ -181,8 +182,42 @@ for name in [item for item in rulings_arg.split("\n") if item]:
     extra_rulings.append(path)
 
 
+FENCE_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})")
+# "Phase <id>" naming one phase: no other digit before the colon, the closing ** or the end, so a range or
+# list such as "Phase 1-3" or "Phase 2 and 3" belongs to no single phase and is kept.
+ONE_PHASE = r"Phase ([A-Za-z]*[0-9]+)(?![A-Za-z0-9])[^:*\d]*(?::|\*\*|\Z)"
+LABEL_LINE = re.compile(r"\*\*" + ONE_PHASE)
+LABEL_TEXT = re.compile(r"\*\*(.*?)\*\*")
+ANY_HEADING = re.compile(r"#{1,6}\s")
+TABLE_SEPARATOR = re.compile(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*\Z")
+# How many labelled blocks and table rows the last cut_unit call omitted outside ## Phases.
+cut_stats = {"omitted": 0}
+
+
+def fence_step(fence, line):
+    # Returns the fence open after this line: (char, length) or None.
+    if fence is None:
+        match = FENCE_OPEN.match(line)
+        return (match.group(1)[0], len(match.group(1))) if match else None
+    char, length = fence
+    stripped = line.strip()
+    if len(line) - len(line.lstrip(" ")) <= 3 and len(stripped) >= length and stripped == char * len(stripped):
+        return None
+    return fence
+
+
+def row_phase(line):
+    # The one phase id a table row's first cell names ("Phase 2", "Phase 2: x", "Phase 2 x"), else None.
+    cell = line.strip()[1:].split("|", 1)[0].strip()
+    match = re.match(ONE_PHASE, cell)
+    return match.group(1) if match else None
+
+
 def cut_unit(text, unit_id, source=None):
     # Keeps the text outside ## Phases and this unit's phase body; other phase bodies become a note.
+    # Outside ## Phases, another phase's block (its **Phase <id> ...** label line up to the next line that
+    # starts with ** or a heading) and table rows whose first cell names another phase are omitted too,
+    # each with a note.
     phases, error = _plan_phases(text)
     where = f"{source}: " if source else ""
     if error:
@@ -190,34 +225,114 @@ def cut_unit(text, unit_id, source=None):
     ids = [phase["id"] for phase in phases]
     if unit_id not in ids:
         fail(f"{where}unknown --unit {unit_id}; phases found: {', '.join(ids) or 'none'}")
+    others = set(ids) - {unit_id}
     lines = re.split(r"\r?\n", text)
     start = next(index for index, line in enumerate(lines) if _PHASES_LINE.match(line))
-    kept = lines[: start + 1]
+    kept = []
+    state = {"after_note": False, "omitted": 0}
+
+    def emit(line):
+        # One blank line follows each note: a blank line right after it is absorbed, other text gets one.
+        if state["after_note"]:
+            state["after_note"] = False
+            if line.strip():
+                kept.append("")
+        kept.append(line)
+
+    def note(message):
+        if state["after_note"]:
+            state["after_note"] = False
+            kept.append("")
+        elif kept and kept[-1].strip():
+            kept.append("")
+        kept.append(message)
+        state["after_note"] = True
+
+    table = []
+
+    def flush_table():
+        # The first row is the header; a separator row is always kept.
+        dropped = 0
+        for index, row in enumerate(table):
+            if index > 0 and not TABLE_SEPARATOR.match(row) and row_phase(row) in others:
+                dropped += 1
+                continue
+            emit(row)
+        if dropped:
+            state["omitted"] += dropped
+            note(f"({dropped} rows for other phases omitted.)")
+        table.clear()
+
+    fence = None
+    # Under ## Phases a fence line toggles, as in _plan_phases, so both find the same phase headings.
     fenced = False
-    in_phases = True
-    current = None
-    for line in lines[start + 1 :]:
+    in_phases = False
+    current = None  # phase id under ## Phases
+    block = None  # phase id of the labelled block outside ## Phases
+    for index, line in enumerate(lines):
+        if index == start:
+            if table:
+                flush_table()
+            block, in_phases, fence = None, True, None
+            emit(line)
+            continue
         if in_phases:
-            if _FENCE_LINE.match(line):
-                fenced = not fenced
-            elif not fenced and _TOP_HEADING_LINE.match(line):
+            fenced ^= bool(_FENCE_LINE.match(line))
+            if not fenced and _TOP_HEADING_LINE.match(line):
                 in_phases, current = False, None
             elif not fenced and _PHASE_HEADING.match(line):
                 current = _PHASE_HEADING.match(line).group(1)
-                kept.append(line)
+                emit(line)
                 if current != unit_id:
-                    kept += ["", f"(Phase {current} is reviewed in its own unit; body omitted.)", ""]
+                    note(f"(Phase {current} is reviewed in its own unit; body omitted.)")
                 continue
-            if current is not None and current != unit_id:
+            if in_phases:
+                if current is None or current == unit_id:
+                    emit(line)
                 continue
-        kept.append(line)
+        was_fenced = fence is not None
+        fence = fence_step(fence, line)
+        if was_fenced or fence is not None:
+            if table:
+                flush_table()
+            if block is None:
+                emit(line)
+            continue
+        label = LABEL_LINE.match(line)
+        if line.startswith("**") or ANY_HEADING.match(line):
+            if table:
+                flush_table()
+            block = None
+            if label and label.group(1) in others:
+                block = label.group(1)
+                bold = LABEL_TEXT.match(line)
+                label_text = (bold.group(1) if bold else line[2:]).strip()
+                state["omitted"] += 1
+                note(f"({label_text} - reviewed in its own unit; omitted.)")
+                continue
+            emit(line)
+            continue
+        if block is not None:
+            continue
+        if line.lstrip().startswith("|"):
+            table.append(line)
+            continue
+        if table:
+            flush_table()
+        emit(line)
+    if table:
+        flush_table()
+    if state["after_note"]:
+        kept.append("")
+    cut_stats["omitted"] = state["omitted"]
     return "\n".join(kept), phases
 
 
 reviewed_plan = plan_text
-unit_title, unit_ids = "", []
+unit_title, unit_ids, unit_omitted = "", [], 0
 if unit:
     reviewed_plan, unit_phases = cut_unit(plan_text, unit)
+    unit_omitted = cut_stats["omitted"]
     unit_ids = [phase["id"] for phase in unit_phases]
     unit_title = next(phase["title"] for phase in unit_phases if phase["id"] == unit)
 
@@ -794,10 +909,11 @@ if unit and delta is not None:
     checks = (f"Review unit: Phase {unit} ({unit_title}). Review the changes to this phase and what they break "
               f"in the rest of the plan.\n{checks}")
 elif unit:
+    omitted_text = ("Other phase bodies, and blocks and table rows labelled for other phases, are omitted"
+                    if unit_omitted else "Other phase bodies are omitted")
     checks = (
         f"Review unit: Phase {unit} ({unit_title}), one of {len(unit_ids)} phases ({', '.join(unit_ids)}). "
-        "Review this phase in full, against the plan sections outside ## Phases. Other phase bodies "
-        "are omitted; report a contradiction between this phase and the rest of the plan as a finding.\n"
+        f"Review this phase in full, against the plan sections outside ## Phases. {omitted_text}; report a contradiction between this phase and the rest of the plan as a finding.\n"
         f"{checks}"
     )
 
