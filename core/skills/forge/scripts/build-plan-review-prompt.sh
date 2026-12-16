@@ -3,7 +3,7 @@
 # Usage: build-plan-review-prompt.sh --run-dir <runDir> --repo-dir <repo> [--recon <file>]
 #        [--repo-name <name>] [--checks <file>] [--max-excerpt-kb 240] [--context-lines 40] [--short]
 #        [--rulings <file>]... [--unit <phase-id>] [--full] [--redo] [--extra-round "<the user's words>"]
-#        [--since <file>]
+#        [--since <file>] [--big-plan-ok "<the user's words>"]
 # The excerpt pack is capped at 240 KB by default. The plan's own file:line references go first, then
 # the recon's; ranges of one file are merged, and references left out are listed at the end of the pack.
 # --short reviews a short plan: the short template, excerpts from plan.md only (recon.md is ignored),
@@ -15,12 +15,17 @@
 # file exists. Round 1 reviews the whole plan; later rounds send only the changes since the last folded
 # round (plan-review-prompt-delta.md), unless --full is passed or the change is larger than the plan.
 # Every earlier rulings file goes into PRIOR RULINGS; --rulings (repeatable) adds files after them, and a
-# relative path resolves against the run dir. Rounds past thresholds.planReviewRounds (default 3) exit 67
+# relative path resolves against the run dir. Rounds past thresholds.planReviewRounds (default 2) exit 67
 # unless --extra-round passes the user's words. --redo rebuilds the last round after a plan edit when its
 # review was never sent. --since <file> adopts a plan reviewed before round tracking (needs --rulings).
 # --unit reviews one phase of plan.md: other phase bodies are omitted, and outside ## Phases so are blocks
 # under another phase's bold **Phase <id> ...** label line and table rows whose first cell names another
 # phase. The prompt and excerpts are plan-review-prompt-<id>.md and excerpts-<id>.md.
+# Exit 68 (nothing written) unless --big-plan-ok passes the user's words: plan.md over 80 KB on disk
+# (PLAN_TOO_LARGE), a new round with --unit (UNIT_NEEDS_OK), or a reviewed text more than 25% larger
+# than the last folded round's (PLAN_GREW). --short builds skip these checks.
+# Rounds 2 and later run at high effort (or the configured plan-review effort when lower): START gets
+# --effort and PLAN_REVIEWERS gets claude_effort=.
 # Prints CODEX_LIMIT_ACTIVE when a Codex usage-limit marker for this CODEX_HOME is active, then
 # PLAN_REVIEW_ROUND (not for --short), PLAN_REVIEWERS, START and WATCH when Codex reviews, and
 # PLAN_REVIEW_PROMPT.
@@ -28,10 +33,10 @@
 set -euo pipefail
 
 RUN_DIR="" REPO_DIR="" REPO_NAME="" RECON_FILE="" CHECKS_FILE="" MAX_KB=240 CONTEXT=40 SHORT=0 MAX_KB_SET=0
-UNIT="" RULINGS="" FULL=0 REDO=0 EXTRA_ROUND="" EXTRA_SET=0 SINCE=""
+UNIT="" RULINGS="" FULL=0 REDO=0 EXTRA_ROUND="" EXTRA_SET=0 SINCE="" BIG_OK="" BIG_SET=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --run-dir|--repo-dir|--repo-name|--recon|--checks|--max-excerpt-kb|--context-lines|--unit|--rulings|--extra-round|--since)
+        --run-dir|--repo-dir|--repo-name|--recon|--checks|--max-excerpt-kb|--context-lines|--unit|--rulings|--extra-round|--since|--big-plan-ok)
             if [ $# -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
                 echo "error: $1 needs a value" >&2
                 exit 64
@@ -53,11 +58,12 @@ while [ $# -gt 0 ]; do
         --redo) REDO=1; shift ;;
         --extra-round) EXTRA_ROUND="$2"; EXTRA_SET=1; shift 2 ;;
         --since) SINCE="$2"; shift 2 ;;
+        --big-plan-ok) BIG_OK="$2"; BIG_SET=1; shift 2 ;;
         *) echo "error: unknown flag: $1" >&2; exit 64 ;;
     esac
 done
 [ -n "$RUN_DIR" ] && [ -n "$REPO_DIR" ] || {
-    echo "usage: build-plan-review-prompt.sh --run-dir <d> --repo-dir <r> [--recon <f>] [--max-excerpt-kb 240] [--short] [--rulings <f>]... [--unit <phase-id>] [--full] [--redo] [--extra-round \"<the user's words>\"] [--since <f>]" >&2
+    echo "usage: build-plan-review-prompt.sh --run-dir <d> --repo-dir <r> [--recon <f>] [--max-excerpt-kb 240] [--short] [--rulings <f>]... [--unit <phase-id>] [--full] [--redo] [--extra-round \"<the user's words>\"] [--since <f>] [--big-plan-ok \"<the user's words>\"]" >&2
     exit 64
 }
 [ -f "$RUN_DIR/plan.md" ] || { echo "error: $RUN_DIR/plan.md not found" >&2; exit 64; }
@@ -65,12 +71,16 @@ if [ "$EXTRA_SET" -eq 1 ] && [ -z "${EXTRA_ROUND//[[:space:]]/}" ]; then
     echo "error: --extra-round needs the user's words" >&2
     exit 64
 fi
+if [ "$BIG_SET" -eq 1 ] && [ -z "${BIG_OK//[[:space:]]/}" ]; then
+    echo "error: --big-plan-ok needs the user's words" >&2
+    exit 64
+fi
 if [ "$SHORT" -eq 1 ] && [ -n "$UNIT" ]; then
     echo "error: --unit cannot be used with --short" >&2
     exit 64
 fi
-if [ "$SHORT" -eq 1 ] && { [ "$FULL" -eq 1 ] || [ "$REDO" -eq 1 ] || [ "$EXTRA_SET" -eq 1 ] || [ -n "$SINCE" ]; }; then
-    echo "error: --full, --redo, --extra-round and --since cannot be used with --short (a short plan has no rounds)" >&2
+if [ "$SHORT" -eq 1 ] && { [ "$FULL" -eq 1 ] || [ "$REDO" -eq 1 ] || [ "$EXTRA_SET" -eq 1 ] || [ "$BIG_SET" -eq 1 ] || [ -n "$SINCE" ]; }; then
+    echo "error: --full, --redo, --extra-round, --big-plan-ok and --since cannot be used with --short (a short plan has no rounds)" >&2
     exit 64
 fi
 if [ "$SHORT" -eq 1 ]; then
@@ -99,7 +109,7 @@ CONFIG_FILE="${FORGE_CODEX_EXEC_SKILL_DIR:-$SKILL_DIR}/forge.config.json"
 
 python3 - "$RUN_DIR" "$REPO_DIR" "$REPO_NAME" "$RECON_FILE" "$CHECKS_FILE" "$MAX_KB" "$CONTEXT" \
     "$SHORT" "$UNIT" "$RULINGS" "$TEMPLATE" "$DELTA_TEMPLATE" "$STANDARDS" "$STATE_DIR" "$SCRIPT_DIR" \
-    "$CONFIG_FILE" "$FULL" "$REDO" "$EXTRA_ROUND" "$SINCE" <<'PY'
+    "$CONFIG_FILE" "$FULL" "$REDO" "$EXTRA_ROUND" "$SINCE" "$BIG_OK" <<'PY'
 import datetime
 import difflib
 import glob
@@ -115,11 +125,12 @@ import time
 
 (run_dir, repo_dir, repo_name, recon_file, checks_file, max_kb, context, short, unit, rulings_arg,
  template_file, delta_template_file, standards_file, state_dir, script_dir, config_file, full, redo,
- extra_round, since_arg) = sys.argv[1:21]
+ extra_round, since_arg, big_plan_ok) = sys.argv[1:22]
 short = short == "1"
 full = full == "1"
 redo = redo == "1"
 extra_round = extra_round or None
+big_plan_ok = big_plan_ok or None
 # Absolute, so the printed paths and START/WATCH commands work from any directory.
 run_dir = os.path.abspath(run_dir)
 repo_dir = os.path.abspath(repo_dir)
@@ -137,7 +148,10 @@ from run_context import _FENCE_LINE, _PHASE_HEADING, _PHASES_LINE, _TOP_HEADING_
 
 LINE_CAP = 120
 RULINGS_CAP = 40 * 1024
-DEFAULT_CAP = 3
+DEFAULT_CAP = 2
+PLAN_SIZE_LIMIT = 80 * 1024
+GROWTH_LIMIT = 1.25
+EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
 plan_file = os.path.join(run_dir, "plan.md")
 
 
@@ -151,8 +165,9 @@ def read(path):
         return handle.read()
 
 
-# Config: roles.plan-review.provider (default claude) and thresholds.planReviewRounds (default 3).
-provider, cap = "claude", DEFAULT_CAP
+# Config: roles.plan-review.provider (default claude), thresholds.planReviewRounds (default 2) and
+# codex.roles.plan-review.effort (caps the effort of rounds 2 and later).
+provider, cap, config_effort = "claude", DEFAULT_CAP, None
 if os.path.isfile(config_file):
     try:
         with open(config_file, encoding="utf-8") as handle:
@@ -169,8 +184,20 @@ if os.path.isfile(config_file):
         # bool is an int subclass; true must not mean a cap of 1.
         if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
             cap = value
+        codex_config = config.get("codex")
+        codex_roles = codex_config.get("roles") if isinstance(codex_config, dict) else None
+        codex_role = codex_roles.get("plan-review") if isinstance(codex_roles, dict) else None
+        if isinstance(codex_role, dict) and isinstance(codex_role.get("effort"), str):
+            config_effort = codex_role["effort"]
+# Rounds 2 and later: high, or the configured effort when it is known and lower.
+if config_effort in EFFORT_ORDER and EFFORT_ORDER.index(config_effort) <= EFFORT_ORDER.index("high"):
+    later_effort = config_effort
+else:
+    later_effort = "high"
 
 plan_text = read(plan_file)
+# On-disk size of the whole plan, before CRLF normalization and before any unit cut.
+plan_disk_bytes = os.path.getsize(plan_file)
 recon_is_plan = os.path.realpath(recon_file) == os.path.realpath(plan_file)
 
 # --rulings: a relative path resolves against the run dir only.
@@ -459,6 +486,7 @@ reason = None
 baseline = None
 delta = None
 extra_recorded = None
+big_recorded = None
 key = unit or "plan"
 state_entries = None  # the key's new state list, or None when it is unchanged
 round_kind = None
@@ -488,6 +516,7 @@ if not short:
     if last is not None and last["reviewed_sha256"] == current_sha:
         round_kind = "rebuild"
         number, prior, extra_recorded = last["round"], entries[:-1], last.get("extra_round")
+        big_recorded = last.get("big_plan_ok")
     elif last is not None and not folded(key, last):
         if not redo:
             fail(
@@ -496,6 +525,8 @@ if not short:
             )
         round_kind = "redo"
         number, prior, extra_recorded = last["round"], entries[:-1], last.get("extra_round")
+        # A redo keeps the replaced entry's OK; words passed now replace it.
+        big_recorded = big_plan_ok or last.get("big_plan_ok")
     else:
         round_kind = "new"
         if last is not None:
@@ -543,7 +574,8 @@ if not short:
             adopted = {
                 "key": key, "round": adopted_round, "mode": "adopted", "reviewed_sha256": sha256_text(since_text),
                 "copy": copy_name(key, adopted_round), "prompt": None, "reason": "adopted with --since",
-                "extra_round": None, "since": since_path, "at": utc_now().isoformat(timespec="seconds"),
+                "extra_round": None, "big_plan_ok": None, "plan_bytes": len(since_text.encode("utf-8")),
+                "since": since_path, "at": utc_now().isoformat(timespec="seconds"),
             }
             pending[os.path.join(run_dir, adopted["copy"])] = since_text
             pending[rulings_path(key, adopted_round)] = "\n\n".join(
@@ -552,9 +584,49 @@ if not short:
             prior = entries + [adopted]
             # The adopted round's rulings file now holds them.
             prompt_rulings = []
+        big_recorded = big_plan_ok
+
+    # Size and unit checks (new rounds and redos; a rebuild of identical content skips them). Nothing
+    # has been written yet, so a refusal leaves the run dir unchanged.
+    def refuse(token, message):
+        print(token)
+        print(message, file=sys.stderr)
+        sys.exit(68)
+
+    checked = round_kind in ("new", "redo")
+    if checked and not big_recorded and plan_disk_bytes > PLAN_SIZE_LIMIT:
+        refuse(
+            f"PLAN_TOO_LARGE bytes={plan_disk_bytes} limit={PLAN_SIZE_LIMIT}",
+            f"plan.md is {plan_disk_bytes // 1024} KB, over the {PLAN_SIZE_LIMIT // 1024} KB review limit. Split the "
+            f"work into separate plans, one PR each, or ask the user; pass --big-plan-ok \"<the user's words>\" "
+            f"only after they agree.",
+        )
+    if round_kind == "new" and unit and not big_recorded:
+        refuse(
+            f"UNIT_NEEDS_OK unit={unit}",
+            "Reviewing a plan in parts needs the user's OK: each part is a separate Codex session and a part "
+            "cannot see conflicts with other phases. Prefer separate plans; pass --big-plan-ok "
+            "\"<the user's words>\" only after they agree.",
+        )
 
     # Mode: full on a key's first round or --full; delta against the latest folded round otherwise.
     baseline = next((entry for entry in reversed(prior) if folded(key, entry)), None)
+    cur_bytes = len(reviewed_plan.encode("utf-8"))
+    # Growth check against the last folded round: its saved copy, else its recorded plan_bytes.
+    if checked and baseline is not None:
+        base_copy = copy_text(baseline)
+        base_bytes = len(base_copy.encode("utf-8")) if base_copy is not None else baseline.get("plan_bytes")
+        if not isinstance(base_bytes, int) or isinstance(base_bytes, bool) or base_bytes <= 0:
+            print(f"PLAN_GROWTH_UNCHECKED: no size recorded for round {baseline['round']} of {key}",
+                  file=sys.stderr)
+        elif cur_bytes > GROWTH_LIMIT * base_bytes and not big_recorded:
+            pct = (cur_bytes - base_bytes) * 100 // base_bytes
+            refuse(
+                f"PLAN_GREW from={base_bytes} to={cur_bytes} pct={pct}",
+                f"The plan grew {pct}% since round {baseline['round']} was reviewed (limit 25%). Fold only "
+                f"findings that change the code. Ask the user; pass --big-plan-ok \"<the user's words>\" only "
+                f"after they agree.",
+            )
     if round_kind == "rebuild" and last.get("mode") == "full":
         mode, reason = "full", last.get("reason")
     elif baseline is None:
@@ -584,7 +656,8 @@ if not short:
         entry = {
             "key": key, "round": number, "mode": mode, "reviewed_sha256": current_sha,
             "copy": copy_name(key, number), "prompt": prompt_name, "reason": reason,
-            "extra_round": extra_recorded, "since": None, "at": utc_now().isoformat(timespec="seconds"),
+            "extra_round": extra_recorded, "big_plan_ok": big_recorded, "plan_bytes": cur_bytes, "since": None,
+            "at": utc_now().isoformat(timespec="seconds"),
         }
         state_entries = prior + [entry]
 
@@ -1012,12 +1085,17 @@ else:
 if not short:
     print(f"PLAN_REVIEW_ROUND {number}/{cap} key={key} mode={mode} rulings_out={rulings_path(key, number)}"
           + (f" reason={reason}" if reason else ""))
-print(f"PLAN_REVIEWERS {reviewers} codex_out={codex_out} claude_out={claude_out}")
+# Rounds 2 and later: Codex runs at later_effort and the Claude reviewer at high. claude_effort is printed
+# whatever the reviewers, because a Codex round can fall back to the Claude reviewer.
+round_effort = later_effort if not short and number >= 2 else None
+print(f"PLAN_REVIEWERS {reviewers} codex_out={codex_out} claude_out={claude_out}"
+      + (" claude_effort=high" if round_effort else ""))
 if "codex" in reviewers:
     quote = shlex.quote
     print(f"START bash ~/.claude/skills/forge/scripts/codex-exec.sh start --role plan-review "
           f"--thread-file {quote(codex_thread)} --prompt-file {quote(out_file)} --cd {quote(repo_dir)} "
-          f"--sandbox read-only --log {quote(codex_log)} --out {quote(codex_out)}")
+          f"--sandbox read-only --log {quote(codex_log)} --out {quote(codex_out)}"
+          + (f" --effort {round_effort}" if round_effort else ""))
     print(f"WATCH bash ~/.claude/skills/forge/scripts/codex-exec.sh watch --log {quote(codex_log)} "
           f"--out {quote(codex_out)}")
 print(

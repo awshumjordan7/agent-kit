@@ -42,7 +42,7 @@
 # by Codex itself via tool_output_token_limit. Web search and MCP servers are
 # disabled per role.
 # FINALIZE TURN: when codex.roles.<role>.finalizeOnCap is true (unset means true
-# for plan-review and false for every other role), a capped run with an empty
+# for plan-review and review, false for every other role), a capped run with an empty
 # --out and a known thread gets ONE resume turn (3 tool calls, 32 KB, no handoff)
 # that asks for the answer from what Codex already read. The capped log is kept
 # as <log>.capped. On success the run exits 0 and the CODEX_OK line ends with
@@ -1035,7 +1035,7 @@ if [ -f "$CONFIG_FILE" ]; then
     FINALIZE_ON_CAP="$(jq -r --arg r "$ROLE" '.codex.roles[$r].finalizeOnCap | if . == null then empty else tostring end' "$CONFIG_FILE" 2>/dev/null || true)"
 fi
 if [ -z "$FINALIZE_ON_CAP" ]; then
-    if [ "$ROLE" = "plan-review" ]; then FINALIZE_ON_CAP=true; else FINALIZE_ON_CAP=false; fi
+    case "$ROLE" in plan-review|review) FINALIZE_ON_CAP=true ;; *) FINALIZE_ON_CAP=false ;; esac
 fi
 CAPPED_STATS=""
 if [ "$rc" -eq 76 ] && [ "$FINALIZE_ON_CAP" = "true" ] && [ ! -s "$OUT" ] && [ -s "$THREAD_FILE" ]; then

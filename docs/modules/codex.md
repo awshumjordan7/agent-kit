@@ -4,7 +4,10 @@ Disabled by default. Installs the Codex collaboration contract and configuration
 plan review run through Codex when their role's provider is `codex`; implementation always uses the `implementer` agent.
 Enabling the module sets the `roles.plan-review` provider to `codex`, which runs on `gpt-6.3-astra` at xhigh effort from
 `codex.roles.plan-review`. Without it plan review uses provider `claude` and runs as the `plan-reviewer` agent, on Fable at xhigh. With it, the
-builder adds that agent on round 1 and when Codex is out.
+builder adds that agent on round 1 and when Codex is out. Plan review runs at most 2 rounds by default
+(`thresholds.planReviewRounds`): round 1 at xhigh, later rounds at high, for both Codex and the `plan-reviewer` agent.
+The after-fix verify reviewer runs at medium effort. A Codex plan review or code review that hits its tool budget gets
+one finish turn with no tool calls to give its answer (`finalizeOnCap`, on by default for both roles).
 
 Codex reads its global `AGENTS.md` only from `$CODEX_HOME` (default `~/.codex`). Install, update, and doctor's
 `codex-agents-sync` check always use `~/.codex/AGENTS.md`. The old `doctor.codex.agents_md` profile setting still

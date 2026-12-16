@@ -138,7 +138,10 @@ Fable, so a user without Fable access sets `"model": "opus"` under `agents.revie
 | `build` (default) | Investigate, plan, implement, gate, ship, independently review, converge, and hand off. |
 | `review` | Review and fix an existing working tree or branch diff. |
 
-Every build plan receives a configured plan review; rounds are capped (default 3).
+Every build plan receives a configured plan review; rounds are capped (default 2). Round 1 runs at xhigh effort and
+later rounds at high. The plan-review prompt builder stops for the user's OK when a plan is over 80 KB, is reviewed in
+parts, or grew more than 25% since its last review. The after-fix verify reviewer runs at medium effort, and a Codex
+code review that hits its budget gets one finish turn to give its answer.
 
 For layered releases, merge and tag agent-kit first, then bump the overlay's `requires_agent_kit` pin and run `python3 install.py update`. See [docs/release-order.md](docs/release-order.md).
 

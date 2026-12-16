@@ -26,7 +26,7 @@ const ROLE_SETTINGS = {
 // Roles whose agent file is fixed: runner for the roles that run one command and return its output, and lens, handoff-writer and codex-wrap.
 const ROLE_AGENT_TYPES = { gate: 'runner', runCommand: 'runner', ciWait: 'runner', lens: 'lens', handoff: 'handoff-writer', codexWrap: 'codex-wrap' }
 
-// Agent types whose empty result gets one retry on Opus at the agent file's effort.
+// Agent types whose empty result gets one retry on Opus at the call's effort (the agent file's unless the call sets one).
 const RETRY_AGENT_TYPES = ['reviewer', 'judge', 'security-advisor']
 
 // Retry agent types whose agent file already runs on Opus: judge.md sets `model: opus` as the kit default
@@ -600,7 +600,8 @@ function configuredStage(name) {
 }
 
 // ffReview, the one role in ROLE_SETTINGS, gets that model and effort. A role in ROLE_AGENT_TYPES takes its
-// agentType from that table, and any other role must name one; the runtime then uses that agent file's model and effort.
+// agentType from that table, and any other role must name one; the runtime then uses that agent file's model, and
+// the call's effort (the agent file's unless the call sets one).
 function agentCallOpts(role, opts) {
   const settings = ROLE_SETTINGS[role]
   if (settings) return { ...opts, model: settings.model, effort: settings.effort }
@@ -679,9 +680,9 @@ async function agentT(role, prompt, opts = {}) {
     return null
   }
   if (result === null && RETRY_AGENT_TYPES.includes(opts.agentType)) {
-    await decide(`${role} (${opts.agentType}) returned no result; retrying once on Opus at the agent file's effort.`)
+    await decide(`${role} (${opts.agentType}) returned no result; retrying once on Opus at the call's effort (the agent file's unless the call sets one).`)
     try {
-      // Passing model without effort keeps the agent file's effort.
+      // Passing model without effort keeps the call's effort (the agent file's unless the call sets one).
       result = await claudeAttempt(`${opts.label || role}-opus-fallback`, prompt, { ...callOpts, model: 'opus', label: `${opts.label || role}-opus-fallback` }, exempt, turnCapped)
     } catch (error) {
       if (!String(error && error.message).includes('without calling StructuredOutput')) throw error
@@ -1508,7 +1509,7 @@ ${JSON.stringify(explanations)}
 
 FIX DIFF
 ${diff}`,
-  { label, phase: 'Fix', schema: SCOPED_VERIFY_SCHEMA, agentType: 'reviewer' }), REVIEW_TIMEOUT_MS, label)
+  { label, phase: 'Fix', schema: SCOPED_VERIFY_SCHEMA, agentType: 'reviewer', effort: 'medium' }), REVIEW_TIMEOUT_MS, label)
 }
 
 async function unresolvedAfterVerification(items, verify, label = 'verify-review') {
