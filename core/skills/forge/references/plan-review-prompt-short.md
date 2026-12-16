@@ -6,14 +6,20 @@ Check:
 (c) the change is small and low risk: it touches no stored data, migration, public API shape, sign-in, permissions, tenant isolation, secrets or money; one revert undoes it; what it should do is already clear, with no design choice left for the user; and the plan has one phase, no seam with another repository or service, and no open question;
 (d) `## Tests` is present, as the test table or the line `None: <reason>`.
 Extra checks: {{CHECKS}}
+PRIOR RULINGS lists points the plan author already ruled on. Do not raise a ruled point again unless the plan text it rests on has changed or now contradicts the ruling; when you do, cite the ruling and say what changed.
 
 Output. Print the review; the caller saves it to {{OUT_PATH}}:
 - First line, the verdict: PLAN OK | NEEDS CHANGES | NOT SMALL. Answer NOT SMALL when (c) fails.
 - Then at most five numbered findings, one or two sentences each, with file:line.
+- Then one line for each check (a)-(d) and for each extra check: check name, verdict (holds | fails | could not verify), evidence.
+- Last, `Not checked:` each check, cite or claim you did not verify, with the reason, or `Not checked: none`.
 No praise, no summary of the plan, and no request for a section a short plan leaves out. Do not modify any file.
 
 PLAN
 {{PLAN}}
+
+PRIOR RULINGS
+{{PRIOR_RULINGS}}
 
 CODE EXCERPTS (from the plan's file:line references; the line numbers are real)
 {{EXCERPTS}}
