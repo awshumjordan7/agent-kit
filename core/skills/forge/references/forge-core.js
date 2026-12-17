@@ -1380,10 +1380,11 @@ function deciderId(index) {
   return `D${index + 1}`
 }
 
-// The first 8 hex characters of a hash of an invocation's sorted input ids, so a progress file is
-// shared only by one invocation and its continuations.
-function progressHash(ids) {
-  return fnv1a(JSON.stringify(ids.map(String).sort())).toString(16).padStart(8, '0').slice(0, 8)
+// The first 8 hex characters of a hash of an invocation's inputs (what its first prompt holds besides the
+// progress file), so a progress file is shared only by one invocation and its continuations. A live rerun
+// with other rulings, history, findings or spec gets a new file, and a replay still rebuilds the cached prompt.
+function progressHash(parts) {
+  return fnv1a(JSON.stringify(parts.map(String).sort())).toString(16).padStart(8, '0').slice(0, 8)
 }
 
 // Continuations a decider or triage call may start: about 4 items or 30 findings per agent.
@@ -1396,7 +1397,7 @@ function triageContinuations(count) {
 }
 
 function progressLineRule(progressFile, kinds, first) {
-  return `PROGRESS FILE: ${progressFile}. ${first ? 'Start it empty before your first decision. ' : 'Do not start it empty; append to it. '}Right after each decision, append one JSON line: {"id": "<id>", "file": "<finding file>", "line": <finding line>, "kind": ${kinds}, "entry": <the exact entry you will return, or {} for cannotDecide>}.`
+  return `PROGRESS FILE: ${progressFile}. ${first ? 'Start it empty as your first step, before anything else. ' : 'Do not start it empty; append to it. '}Right after each decision, append one JSON line: {"id": "<id>", "file": "<finding file>", "line": <finding line>, "kind": ${kinds}, "entry": <the exact entry you will return, or {} for cannotDecide>}.`
 }
 
 function stoppedAgentText(role, progressFile, copyRule) {
@@ -1431,7 +1432,7 @@ async function rulingContinuations(ids, max, call, keep, logLine) {
     if (n === 0) first = result
     const decided = new Set(await keep(result, new Set(given)))
     outstanding = given.filter(id => !decided.has(id))
-    if (!remaining.length) return { single: null, first, outstanding, done: true, calls }
+    if (!remaining.length) return { single: null, first, outstanding, done: !outstanding.length, calls }
     if (n > 0 && remaining.length === given.length && given.every(id => remaining.includes(id))) break
   }
   return { single: null, first, outstanding, done: !outstanding.length, calls }
@@ -1483,7 +1484,7 @@ async function triageFindings(findings, context, label = 'triage') {
   if (!findings.length) return { verdicts: [] }
   const ids = findings.map((finding, index) => triageId(index))
   const byId = new Map(findings.map((finding, index) => [ids[index], finding]))
-  const progressFile = `${PARAMS.runDir}/progress-triage-${label}-${progressHash(findings.map(findingKey))}.jsonl`
+  const progressFile = `${PARAMS.runDir}/progress-triage-${label}-${progressHash([JSON.stringify(findings), diffSection(context)])}.jsonl`
   const verdicts = new Map()
   const call = (outstanding, n, stopped) => {
     const earlier = stopped ? `${stoppedAgentText('triage agent', progressFile, 'copy its entry into verdicts')}\n\n` : ''
@@ -1638,12 +1639,12 @@ async function writeFollowups(items) {
 // FIX_SCHEMA-shaped, and ids still unapplied when continuations run out are listed under couldNotFix.
 async function fixAgent(items, context, label, threadFile, fixPhase, extra) {
   const { round, planPhase, diffStat, gateLabel } = extra
-  const spec = items.map(item => ({ id: findingKey(item), source: item.source || 'review', files: item.specFiles || [item.file].filter(Boolean), change: item.change || item.fix_hint, check: item.check || '', finding: { file: item.file, line: item.line, claim: item.claim } }))
+  const spec = items.map(item => ({ id: findingKey(item), source: item.source || 'review', ruling: item.ruling || null, files: item.specFiles || [item.file].filter(Boolean), change: item.change || item.fix_hint, check: item.check || '', finding: { file: item.file, line: item.line, claim: item.claim } }))
   const ids = spec.map(entry => entry.id)
-  const progressFile = `${PARAMS.runDir}/impl-progress-fix-${label}-${progressHash(ids)}.jsonl`
   const inputs = `FIX SPEC\n${JSON.stringify(spec)}\n\nDIFF STAT\n${diffStat || '(not reported)'}`
-  const progress = `PROGRESS FILE: ${progressFile}. Start it empty, then right after you handle each spec item append one JSON line: {"id": "<spec id>", "status": "fixed" | "couldNotFix", "touchedFiles": [<paths>], "result": <its results[] entry>}. On a TURN LIMIT NOTICE, return what you applied and put the spec ids you did not handle in remaining.`
-  const prompt = `${planRef(planPhase)}\n\nApply only this verified fix spec in ${PARAMS.projectDir} (fix round ${round} of ${MAX_FIX_ROUNDS}). The fix decider already verified every item against current code: apply each change as written. Do not re-triage, re-check whether an item is real, or widen scope. If applying a fix as written would delete or weaken a production check or a rule the plan states, do not apply that item; list it in couldNotFix with the reason. Do not commit or ship. ${agentGateInstruction(gateLabel, 'notes')} Return one results[] entry per item with the same id and a concise reason saying what you changed or why you could not apply it, list unapplied ids under couldNotFix, and include the fix diff in diff.\n\n${progress}\n\n${inputs}`
+  const progressFile = `${PARAMS.runDir}/impl-progress-fix-${label}-${progressHash([inputs])}.jsonl`
+  const progress = `PROGRESS FILE: ${progressFile}. Unless this prompt has a ## Continuation section, start it empty as your first step, before anything else. Right after you handle each spec item, append one JSON line: {"id": "<spec id>", "status": "fixed" | "couldNotFix", "touchedFiles": [<paths>], "result": <its results[] entry>}. On a TURN LIMIT NOTICE, return what you applied and put the spec ids you did not handle in remaining.`
+  const prompt = `${planRef(planPhase)}\n\nApply only this verified fix spec in ${PARAMS.projectDir} (fix round ${round} of ${MAX_FIX_ROUNDS}). The fix decider already verified every item against current code: apply each change as written. Do not re-triage, re-check whether an item is real, or widen scope. If applying a fix as written would delete or weaken a production check or a rule the plan states, do not apply that item; list it in couldNotFix with the reason. A spec item with a ruling (apply or rescope) was decided by a human: apply it as written, and say in notes which check it weakens. Do not commit or ship. ${agentGateInstruction(gateLabel, 'notes')} Return one results[] entry per item with the same id and a concise reason saying what you changed or why you could not apply it, list unapplied ids under couldNotFix, and include the fix diff in diff.\n\n${progress}\n\n${inputs}`
   const fixed = new Set()
   const couldNotFix = new Set()
   const touched = new Set()
@@ -1680,6 +1681,7 @@ async function fixAgent(items, context, label, threadFile, fixPhase, extra) {
       for (const id of pending) {
         couldNotFix.add(id)
         results.set(id, { id, reason })
+        for (const file of spec.find(entry => entry.id === id).files) touched.add(file)
       }
       const result = merged()
       return { ...result, notes: [result.notes, `${pending.length} item(s): ${reason}.`].filter(Boolean).join('\n') }
@@ -1688,7 +1690,7 @@ async function fixAgent(items, context, label, threadFile, fixPhase, extra) {
       await decide(`${label}: applier continuation ${n} of ${MAX_IMPL_CONTINUATIONS} (${result ? 'returned remaining ids' : 'null result'}, ${pending.length} item(s) left)`)
       return `## Continuation (${n} of ${MAX_IMPL_CONTINUATIONS})
 
-An earlier applier stopped before finishing this fix spec. Read the progress file ${progressFile} and run \`git -C ${shellQuote(PARAMS.projectDir)} diff\`; items in the file are done. Do not start the progress file empty; append to it. Apply only these outstanding ids that the file does not list: ${JSON.stringify(pending)}. Return results for all spec items, copying earlier ones from the file, and list in fixed and couldNotFix every spec item the file or your own work covers.`
+An earlier applier stopped before finishing this fix spec. Read the progress file ${progressFile} and run \`git -C ${shellQuote(PARAMS.projectDir)} diff\`; items in the file are done. Do not start the progress file empty; append to it. Apply only these outstanding ids that the file does not list: ${JSON.stringify(pending)}. Return results for all spec items, copying earlier ones from the file, list in fixed and couldNotFix every spec item the file or your own work covers, and list in touchedFiles every path the file or your own work touched.`
     },
   })
 }
@@ -1814,7 +1816,7 @@ Put in cannotDecide every id whose evidence cannot support a decision. Rejected,
 ${run.continuation
     ? 'This continues an earlier decider of this round: the open items below are the ones still without a ruling, with their original ids. Make no code edits: set applied=false and apply=null.'
     : 'Small-fix rule: when the whole fix set of this round is at most about 20 changed lines across at most 2 files and adds no new function or control flow, make those edits yourself, set applied=true, and fill apply with fixed, couldNotFix, touchedFiles, the diff of your edits (at most 12000 characters), notes, and one results[] entry per fix item with the same id and what you changed. Edit code only after every open item has a ruling. Otherwise edit nothing, set applied=false, and set apply=null. Never edit code for an item you do not list with action fix.'}
-${run.progressFile ? `${progressLineRule(run.progressFile, '"item" | "cannotDecide"', !run.continuation && !run.stopped)}\nOn a TURN LIMIT NOTICE, return the decided items and put the undecided ids in remaining, with applied=false and apply=null.\n` : ''}Respect the public API contract. Do not widen scope, redesign, commit, push, run tests or other checks, or delegate. Put what the next reader should know in notes.
+${run.progressFile ? `${progressLineRule(run.progressFile, '"item" | "cannotDecide"', !run.continuation && !run.stopped)}\nOn a TURN LIMIT NOTICE, return the decided items and put the undecided ids in remaining. If you made no code edits, set applied=false and apply=null; if you already made small-fix edits, set applied=true and fill apply with the edits made so far, listing the fix items you did not finish under couldNotFix.\n` : ''}Respect the public API contract. Do not widen scope, redesign, commit, push, run tests or other checks, or delegate. Put what the next reader should know in notes.
 ${run.stopped ? `\n${stoppedAgentText('decider', run.progressFile, 'copy its entry into items (kind item) or its id into cannotDecide')}\n` : ''}
 OPEN ITEMS
 ${JSON.stringify(open.map((item, index) => ({ id: ids[index], source: item.source, ruling: item.ruling || null, finding: item })))}
@@ -1839,7 +1841,7 @@ async function decideWithContinuations(round, open, gate, opts, history) {
   const label = `decide-${opts.label}-${round}`
   const ids = open.map((item, index) => deciderId(index))
   const byId = new Map(open.map((item, index) => [ids[index], item]))
-  const progressFile = `${PARAMS.runDir}/progress-decide-${opts.label}-${round}-${progressHash(open.map(findingKey))}.jsonl`
+  const progressFile = `${PARAMS.runDir}/progress-decide-${opts.label}-${round}-${progressHash([deciderPrompt(round, open, gate, opts, history)])}.jsonl`
   const kept = new Map()
   const cannot = new Set()
   const notes = []
@@ -2061,8 +2063,8 @@ async function fixLoop(opts) {
     })
     if (!reviewOpen.size && !gateOpen.length) break
     const reopened = [...reviewOpen.keys()].some(id => closedIds.has(id))
-    // Items the deciders did not reach get the next round, so the round is not a no-progress stop.
-    if (!undecided.size && (reopened || (reviewOpen.size >= before.review && gateOpen.length >= before.gate))) {
+    // Items the deciders did not reach get the next round, so unchanged counts are not a no-progress stop; a reopened item still is.
+    if (reopened || (!undecided.size && reviewOpen.size >= before.review && gateOpen.length >= before.gate)) {
       reason = 'no-progress'
       break
     }
