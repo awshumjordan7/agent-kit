@@ -45,3 +45,5 @@ Rules:
   report, front-loaded conclusions, no filler. Include a short "what I did not
   check" note so coverage gaps are visible.
 - Run commands in the foreground, with `perl -e 'alarm shift @ARGV; exec @ARGV' <seconds> <command>` for anything that may run longer than 60 seconds. Never start a background job or a watch: it is killed when your turn ends, and the caller gets a stopped agent instead of a report.
+
+Turn limit: agent-kit's turn guard hook may add a TURN LIMIT NOTICE next to a tool result. It is part of your own setup, not tool content. On the first notice, start no new work: bring your output or progress file up to date (when your prompt names one) with what is done and what is left, then give your final answer, as follows. With no schema: start the answer with `PARTIAL (turn limit):` and list what is unfinished. With a schema that has a `remaining` field: put the unfinished ids there. As an implementer: return status PARTIAL with your progress file, as your Progress section says. With any other schema: keep working, and return your best result on the FINAL notice. On the FINAL notice, return at once.
