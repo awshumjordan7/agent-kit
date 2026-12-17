@@ -10,6 +10,10 @@ guards only that sub-agent: one soft
 block at 250k, then at 300k every tool call except progress-file edits and
 StructuredOutput is blocked. Other sub-agents and the main session pass through.
 
+As a PostToolUse hook on a sub-agent, it counts the agent's model responses and adds
+a TURN LIMIT NOTICE 12 and 4 turns before the agent file's maxTurns, but only when
+that agent file announces the notice. The notice states facts; the agent file says what to do.
+
 Fail-open by design: exit 0 silently on any missing/unreadable transcript,
 other subagent payload, or parse error, same contract as the other hooks here.
 """
@@ -21,6 +25,11 @@ import re
 import shlex
 import sys
 import time
+
+try:
+    import fcntl
+except ImportError:  # Windows: the turn notice runs without a lock.
+    fcntl = None
 
 BAND_300K = 300_000
 BAND_400K = 400_000
@@ -62,6 +71,14 @@ IMPL_SOFT_MESSAGE = (
     "Otherwise update your progress file and return status PARTIAL."
 )
 IMPL_HARD_MESSAGE = "Context limit reached. Update your progress file and return status PARTIAL now."
+
+TURN_RULE_TEXT = "TURN LIMIT NOTICE"
+TURN_FIRST_MARGIN = 12
+TURN_FINAL_MARGIN = 4
+MAX_TURNS_RE = re.compile(r"^maxTurns:\s*(\d+)", re.MULTILINE)
+COORDINATOR_PREFIX = "The coordinator sent a message while you were working:"
+TURN_NOTICE = "TURN LIMIT NOTICE from agent-kit's turn guard: {used} of {max} turns used, {left} left."
+TURN_FINAL_NOTICE = "FINAL TURN LIMIT NOTICE from agent-kit's turn guard: {used} of {max} turns used, {left} left."
 
 
 def find_last_assistant_usage(path, block_size=65536):
@@ -231,6 +248,123 @@ def implementer_pretool(payload):
     return deny_tool_call(IMPL_SOFT_MESSAGE.format(n=measure // 1000))
 
 
+def agent_type_for(agent_transcript, payload):
+    """agentType from the meta file beside the transcript, else the hook input's agent_type."""
+    meta_path = agent_transcript[: -len(".jsonl")] + ".meta.json"
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        meta = None
+    if isinstance(meta, dict) and isinstance(meta.get("agentType"), str) and meta["agentType"]:
+        return meta["agentType"]
+    agent_type = payload.get("agent_type")
+    return agent_type if isinstance(agent_type, str) else None
+
+
+def agent_max_turns(cwd, agent_type):
+    """maxTurns from the project or user agent file, or 0 when that file has no
+    maxTurns or does not announce the turn notice."""
+    if not agent_type or not AGENT_ID_SHAPE.match(agent_type):
+        return 0
+    candidates = []
+    if isinstance(cwd, str) and cwd:
+        candidates.append(os.path.join(cwd, ".claude", "agents", f"{agent_type}.md"))
+    candidates.append(os.path.join(os.path.expanduser("~/.claude/agents"), f"{agent_type}.md"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        match = MAX_TURNS_RE.search(text)
+        if match and TURN_RULE_TEXT in text:
+            return int(match.group(1))
+        return 0
+    return 0
+
+
+def is_coordinator_message(event):
+    content = event.get("message", {}).get("content")
+    if isinstance(content, str):
+        return content.startswith(COORDINATOR_PREFIX)
+    return False
+
+
+def count_new_turns(state):
+    """Read the transcript from the saved offset, counting one turn per new
+    message.id; a coordinator message resets the count. The offset moves only
+    past the last complete line."""
+    with open(state["transcript"], "rb") as f:
+        f.seek(state["offset"])
+        data = f.read()
+    end = data.rfind(b"\n")
+    if end < 0:
+        return
+    state["offset"] += end + 1
+    for raw in data[: end + 1].split(b"\n"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        ev = try_parse(raw)
+        if not isinstance(ev, dict) or not isinstance(ev.get("message"), dict):
+            continue
+        if ev.get("type") == "assistant":
+            message_id = ev["message"].get("id")
+            if message_id and message_id != state["lastId"]:
+                state["lastId"] = message_id
+                state["turns"] += 1
+        elif ev.get("type") == "user" and is_coordinator_message(ev):
+            state["turns"] = 0
+            state["notices"] = 0
+
+
+def turn_notice(payload, session_id):
+    """Return the notice text due for this sub-agent call, or None."""
+    agent_id = payload.get("agent_id")
+    transcript_path = payload.get("transcript_path")
+    if not isinstance(agent_id, str) or not AGENT_ID_SHAPE.match(agent_id):
+        return None
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return None
+    os.makedirs(STATE_DIR, exist_ok=True)
+    state_path = os.path.join(STATE_DIR, f"turns-{agent_id}.json")
+    fd = os.open(state_path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8") as f:
+        if fcntl is not None:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        raw = f.read()
+        state = try_parse(raw) if raw.strip() else None
+        if not isinstance(state, dict):
+            agent_transcript = find_agent_transcript(transcript_path, session_id, agent_id)
+            if not agent_transcript or not os.path.isfile(agent_transcript):
+                return None
+            max_turns = agent_max_turns(payload.get("cwd"), agent_type_for(agent_transcript, payload))
+            state = {
+                "transcript": agent_transcript,
+                "maxTurns": max_turns,
+                "offset": 0,
+                "lastId": None,
+                "turns": 0,
+                "notices": 0,
+            }
+        message = None
+        max_turns = state["maxTurns"]
+        if max_turns > 0:
+            count_new_turns(state)
+            used = state["turns"]
+            left = max(0, max_turns - used)
+            if used >= max_turns - TURN_FINAL_MARGIN and state["notices"] < 2:
+                state["notices"] = 2
+                message = TURN_FINAL_NOTICE.format(used=used, max=max_turns, left=left)
+            elif used >= max_turns - TURN_FIRST_MARGIN and state["notices"] < 1:
+                state["notices"] = 1
+                message = TURN_NOTICE.format(used=used, max=max_turns, left=left)
+        f.seek(0)
+        f.truncate()
+        json.dump(state, f)
+    return message
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -252,6 +386,14 @@ def main() -> int:
             return 0
 
     if payload.get("agent_id"):
+        if payload.get("hook_event_name") != "PostToolUse":
+            return 0
+        try:
+            message = turn_notice(payload, session_id)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return 0
+        if message:
+            emit_hook_context("PostToolUse", message)
         return 0
 
     transcript_path = payload.get("transcript_path")

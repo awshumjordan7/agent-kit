@@ -90,6 +90,7 @@ const PARAMS = {
   dryRunStubborn: launchArgs.dryRunStubborn === true,
   dryRunFindings: Number.isInteger(launchArgs.dryRunFindings) && launchArgs.dryRunFindings > 0 ? launchArgs.dryRunFindings : 0,
   dryRunLowFindings: Number.isInteger(launchArgs.dryRunLowFindings) && launchArgs.dryRunLowFindings > 0 ? launchArgs.dryRunLowFindings : 0,
+  dryRunTurnCap: launchArgs.dryRunTurnCap === 'partial' || launchArgs.dryRunTurnCap === 'null' ? launchArgs.dryRunTurnCap : null,
   ghEnvUnset: Array.isArray(launchArgs.ghEnvUnset) ? launchArgs.ghEnvUnset : null,
   forgeConfig: launchArgs.forgeConfig && typeof launchArgs.forgeConfig === 'object' ? launchArgs.forgeConfig : null,
   fullySpecified: launchArgs.fullySpecified === true,
@@ -185,6 +186,7 @@ const FIX_SCHEMA = {
     couldNotFix: { type: 'array', items: { type: 'string' } },
     touchedFiles: { type: 'array', items: { type: 'string' } },
     diff: { type: 'string' }, notes: { type: 'string' },
+    remaining: { type: 'array', items: { type: 'string' } },
     results: {
       type: 'array', items: {
         type: 'object', additionalProperties: false,
@@ -226,6 +228,7 @@ const TRIAGE_SCHEMA = {
         required: ['id', 'file', 'line', 'real', 'worthIt', 'why'],
       },
     },
+    remaining: { type: 'array', items: { type: 'string' } },
   },
   required: ['verdicts'],
 }
@@ -274,6 +277,7 @@ const FIX_SPEC_SCHEMA = {
       },
     },
     cannotDecide: { type: 'array', items: { type: 'string' } },
+    remaining: { type: 'array', items: { type: 'string' } },
     notes: { type: 'string' }, diffStat: { type: 'string' },
     applied: { type: 'boolean' },
     apply: { anyOf: [{ type: 'null' }, FIX_SCHEMA] },
@@ -511,6 +515,21 @@ function dryRunFacts(facts) {
   return { facts, canonLength: canonicalJson(facts).length, fnv1a: fnv1a(canonicalJson(facts)) }
 }
 
+// A call's dryRunIds, when set, limits a stub's answers to the ids still outstanding.
+function dryAnswered(opts, entries) {
+  return opts.dryRunIds ? entries.filter(entry => opts.dryRunIds.includes(entry.id)) : entries
+}
+
+// dryRunTurnCap acts on the first decider, triage or applier call of a round; continuation
+// labels end in -c<n> or -h<n> and answer the rest. partial keeps half the entries and puts
+// the other ids in remaining; null returns null.
+function dryTurnCap(opts, entries, build) {
+  if (!PARAMS.dryRunTurnCap || /-[ch]\d+$/.test(String(opts.label || ''))) return build(entries, [])
+  if (PARAMS.dryRunTurnCap === 'null') return null
+  const keep = Math.floor(entries.length / 2)
+  return build(entries.slice(0, keep), entries.slice(keep).map(entry => entry.id))
+}
+
 const STUBS = {
   implementer: opts => opts.schema === FIX_SCHEMA
     ? { fixed: [], couldNotFix: [], touchedFiles: PARAMS.dryRunFindings ? ['auth/api/client.py'] : [], diff: 'dry-run fix diff', notes: 'dry-run fix', results: dryFindings().map(finding => ({ id: findingKey(finding), reason: 'dry-run fix explanation' })) }
@@ -520,13 +539,21 @@ const STUBS = {
     : { verdict: PARAMS.dryRunFindings ? 'request_changes' : 'approve', score: PARAMS.dryRunFindings ? 2 : 5, findings: dryReviewFindings() },
   triage: opts => opts.schema === BOT_TRIAGE_SCHEMA
     ? { verdicts: dryFindings().map((finding, index) => ({ id: `ff-${index + 1}`, file: finding.file, line: finding.line, real: 'yes', worthIt: true, why: 'dry-run confirmed', claim: `dry-run bot finding ${index + 1}` })) }
-    : { verdicts: dryReviewFindings().map((finding, index) => ({ id: triageId(index), file: finding.file, line: finding.line, real: 'yes', worthIt: true, why: 'dry-run confirmed' })) },
+    : dryTurnCap(opts, dryAnswered(opts, dryReviewFindings().map((finding, index) => ({ id: triageId(index), file: finding.file, line: finding.line, real: 'yes', worthIt: true, why: 'dry-run confirmed' }))),
+      (verdicts, remaining) => ({ verdicts, ...(remaining.length ? { remaining } : {}) })),
   decider: opts => {
     const gateItems = gateFindings({ failures: [{ tool: 'tests', summary: 'dry-run forced failure', file: null, line: null }] })
     const items = String(opts.label).startsWith('decide-fix-gate') ? gateItems : dryFindings().map(finding => ({ ...finding, source: 'review' }))
-    return { items: items.map((item, index) => ({ id: deciderId(index), source: item.source, action: 'fix', reason: 'dry-run decision', files: [item.file].filter(Boolean), change: item.fix_hint, check: 'dry-run check' })), cannotDecide: [], notes: 'dry-run spec', diffStat: ' 1 file changed', applied: false, apply: null }
+    const entries = items.map((item, index) => ({ id: deciderId(index), source: item.source, action: 'fix', reason: 'dry-run decision', files: [item.file].filter(Boolean), change: item.fix_hint, check: 'dry-run check' }))
+    return dryTurnCap(opts, dryAnswered(opts, entries),
+      (kept, remaining) => ({ items: kept, cannotDecide: [], notes: 'dry-run spec', diffStat: ' 1 file changed', applied: false, apply: null, ...(remaining.length ? { remaining } : {}) }))
   },
-  applier: opts => STUBS.implementer(opts),
+  applier: opts => {
+    const base = STUBS.implementer(opts)
+    if (!opts.dryRunIds) return base
+    return dryTurnCap(opts, opts.dryRunIds.map(id => ({ id, reason: 'dry-run fix explanation' })),
+      (results, remaining) => ({ ...base, results, ...(remaining.length ? { remaining } : {}) }))
+  },
   lens: () => ({ verdict: 'approve', score: 5, findings: [] }),
   securityLens: () => STUBS.lens(),
   gate: opts => {
@@ -580,6 +607,8 @@ const __test = {
   sandboxAllowed,
   dryRunJournal,
   codexAgent,
+  deciderContinuations,
+  triageContinuations,
 }
 const runtimeAgent = agent
 
@@ -616,7 +645,8 @@ function claudeStopError(label, cause, original) {
   return claudeStopped
 }
 
-// One runtimeAgent attempt with the Claude stop checks. A turn cap is rethrown untouched and never counts.
+// One runtimeAgent attempt with the Claude stop checks. A turn cap is rethrown untouched, never counts,
+// and resets the null count, so null, turn cap, null does not stop the run.
 // An Opus retry passes countNull only when its first attempt was a turn cap, so one agent call counts one null at most.
 // Nulls count in completion order, so the count is approximate when calls run in parallel.
 async function claudeAttempt(label, prompt, callOpts, exempt, countNull = true) {
@@ -626,7 +656,12 @@ async function claudeAttempt(label, prompt, callOpts, exempt, countNull = true) 
     result = await runtimeAgent(prompt, callOpts)
   } catch (error) {
     const message = String(error && error.message)
-    if (exempt || message.includes('without calling StructuredOutput') || message.startsWith('CODEX_') || !CLAUDE_STOP_RE.test(message)) throw error
+    if (message.includes('without calling StructuredOutput')) {
+      claudeNulls = 0
+      claudeNullLabels = []
+      throw error
+    }
+    if (exempt || message.startsWith('CODEX_') || !CLAUDE_STOP_RE.test(message)) throw error
     throw claudeStopError(label, message, error)
   }
   if (result !== null) {
@@ -646,8 +681,10 @@ async function claudeAttempt(label, prompt, callOpts, exempt, countNull = true) 
 
 // opts.opusRetryPrompt, when set, replaces the prompt for the Opus retry and is not passed to the runtime.
 // opts.afterClaudeStop marks the one call that still runs after a Claude stop (the gate-checkout cleanup).
+// opts.noOpusRetry turns off the Opus retry; the caller continues a null itself.
+// opts.dryRunIds is read only by the dry-run stubs.
 async function agentT(role, prompt, opts = {}) {
-  const { opusRetryPrompt, afterClaudeStop, ...agentOpts } = opts
+  const { opusRetryPrompt, afterClaudeStop, noOpusRetry, dryRunIds, ...agentOpts } = opts
   const callOpts = agentCallOpts(role, agentOpts)
   if (PARAMS.dryRun) {
     dryRunJournal.push({ role, label: opts.label || role, prompt })
@@ -664,6 +701,7 @@ async function agentT(role, prompt, opts = {}) {
     turnCapped = true
     await decide(`${role} ended without StructuredOutput (turn cap?): ${error.message}`)
   }
+  if (noOpusRetry) return result
   if (result === null && role === 'handoff') {
     await decide('handoff returned no result; retrying once on Opus.')
     try {
@@ -872,7 +910,14 @@ function configuredGateEntry() {
     const configured = String(path).replace(/\\/g, '/').replace(/\/$/, '')
     if (project === configured || (configured.startsWith('~/') && project.endsWith(configured.slice(1)))) return entry || {}
   }
-  const projectName = project.split('/').pop() || ''
+  const parts = project.split('/')
+  const projectName = parts.pop() || ''
+  // A `<repo>-wt/<name>` worktree uses its repo's entry, checked before the name-prefix rule.
+  const parentName = parts.pop() || ''
+  for (const [path, entry] of Object.entries(entries)) {
+    const configuredName = String(path).replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() || ''
+    if (configuredName && parentName === `${configuredName}-wt`) return entry || {}
+  }
   for (const [path, entry] of Object.entries(entries)) {
     const configuredName = String(path).replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() || ''
     if (configuredName && projectName.startsWith(`${configuredName}-`)) return entry || {}
@@ -1026,6 +1071,23 @@ function phaseScope(phase) {
   return `Implement only Phase ${phase.id}: ${phase.title}. The full plan is context: earlier phases are already committed, and later phases are implemented separately.${partial}`
 }
 
+// One agent call, then up to MAX_IMPL_CONTINUATIONS fresh agents with the same prompt plus a continuation
+// text, until done(result) holds. accept(result, label) runs after every call; finish(result) gives the
+// result when done, limit(result) when continuations run out; callOpts(), when set, adds call options.
+async function runWithContinuations(role, prompt, opts, hooks) {
+  const extraOpts = () => (hooks.callOpts ? hooks.callOpts() : {})
+  let result = await agentT(role, prompt, { ...opts, ...extraOpts() })
+  await hooks.accept(result, opts.label)
+  for (let n = 1; ; n++) {
+    if (hooks.done(result)) return hooks.finish(result)
+    if (n > MAX_IMPL_CONTINUATIONS) return hooks.limit(result)
+    const continuation = await hooks.continuation(result, n)
+    const label = `${opts.label}-h${n}`
+    result = await agentT(role, `${prompt}\n\n${continuation}`, { ...opts, ...extraOpts(), label })
+    await hooks.accept(result, label)
+  }
+}
+
 // A result that is neither DONE nor an error, or a null, starts a fresh implementer
 // from the progress file; the context guard hook is what makes an implementer hand off.
 async function claudeImplement(prompt, opts, progressFile) {
@@ -1043,32 +1105,33 @@ async function claudeImplement(prompt, opts, progressFile) {
       await decide(`${label}: ignored an implementer error with no text: ${(typeof raw === 'string' ? raw : JSON.stringify(raw)).slice(0, 80)}`)
     }
   }
-  let result = await agentT('implementer', prompt, opts)
-  await dropJunkError(result, opts.label)
-  collect(result)
-  for (let n = 1; ; n++) {
-    if (result && (result.status === 'DONE' || result.error)) return { ...result, filesChanged: [...filesChanged], unverified: [...unverified] }
-    const partial = Boolean(result)
-    if (n > MAX_IMPL_CONTINUATIONS) {
+  return runWithContinuations('implementer', prompt, opts, {
+    accept: async (result, label) => {
+      await dropJunkError(result, label)
+      collect(result)
+    },
+    done: result => Boolean(result && (result.status === 'DONE' || result.error)),
+    finish: result => ({ ...result, filesChanged: [...filesChanged], unverified: [...unverified] }),
+    limit: async result => {
       await decide(`${opts.label} reached the handoff limit (${MAX_IMPL_CONTINUATIONS} continuations); partial work stays in the tree and ${(result && result.progressFile) || progressFile} for a resume.`)
       return {
         filesChanged: [...filesChanged], testsWritten: Boolean(result && result.testsWritten), summary: String((result && result.summary) || ''),
         unverified: [...unverified], status: 'PARTIAL', progressFile: (result && result.progressFile) || progressFile,
         error: `Claude implementation handoff limit reached at ${opts.label}`, limitReached: true,
       }
-    }
-    const context = partial ? /\b(\d+)k context\b/.exec(String(result.summary || '')) : null
-    await decide(`${opts.label} handoff ${n} of ${MAX_IMPL_CONTINUATIONS}: reason=${partial ? (result.status || 'no status') : 'null result'} context=${context ? `${context[1]}k` : 'unknown'}`)
-    const continuation = `## Continuation (${n} of ${MAX_IMPL_CONTINUATIONS})
+    },
+    continuation: async (result, n) => {
+      const partial = Boolean(result)
+      const context = partial ? /\b(\d+)k context\b/.exec(String(result.summary || '')) : null
+      await decide(`${opts.label} handoff ${n} of ${MAX_IMPL_CONTINUATIONS}: reason=${partial ? (result.status || 'no status') : 'null result'} context=${context ? `${context[1]}k` : 'unknown'}`)
+      return `## Continuation (${n} of ${MAX_IMPL_CONTINUATIONS})
 
 An earlier implementer stopped before finishing this work. Progress file: ${(partial && result.progressFile) || progressFile}
 First read the progress file, then run \`git -C ${shellQuote(PARAMS.projectDir)} diff --stat\` and \`git -C ${shellQuote(PARAMS.projectDir)} status --short\` to see the work already in the tree.
 
 Continue from the progress file; do not redo work it marks done; do not re-read files the diff shows as complete. List every file changed by this work, including earlier implementers' files, in filesChanged.`
-    result = await agentT('implementer', `${prompt}\n\n${continuation}`, { ...opts, label: `${opts.label}-h${n}` })
-    await dropJunkError(result, `${opts.label}-h${n}`)
-    collect(result)
-  }
+    },
+  })
 }
 
 function implement(phase = null) {
@@ -1317,6 +1380,64 @@ function deciderId(index) {
   return `D${index + 1}`
 }
 
+// The first 8 hex characters of a hash of an invocation's inputs (what its first prompt holds besides the
+// progress file), so a progress file is shared only by one invocation and its continuations. A live rerun
+// with other rulings, history, findings or spec gets a new file, and a replay still rebuilds the cached prompt.
+function progressHash(parts) {
+  return fnv1a(JSON.stringify(parts.map(String).sort())).toString(16).padStart(8, '0').slice(0, 8)
+}
+
+// Continuations a decider or triage call may start: about 4 items or 30 findings per agent.
+function deciderContinuations(count) {
+  return Math.min(8, Math.max(1, Math.ceil(count / 4)))
+}
+
+function triageContinuations(count) {
+  return Math.min(3, Math.max(1, Math.ceil(count / 30)))
+}
+
+function progressLineRule(progressFile, kinds, first) {
+  return `PROGRESS FILE: ${progressFile}. ${first ? 'Start it empty as your first step, before anything else. ' : 'Do not start it empty; append to it. '}Right after each decision, append one JSON line: {"id": "<id>", "file": "<finding file>", "line": <finding line>, "kind": ${kinds}, "entry": <the exact entry you will return, or {} for cannotDecide>}.`
+}
+
+function stoppedAgentText(role, progressFile, copyRule) {
+  return `An earlier ${role} stopped without returning. Its saved lines are in ${progressFile}. For each line whose id, file and line match an item below, ${copyRule}, unchanged; decide only the rest; do not start the file empty.`
+}
+
+// Runs a decider or triage agent, then fresh continuations over the ids it left. call(outstanding, n, stopped)
+// makes one agent call; keep(result, outstandingSet) stores its decisions and returns the decided ids.
+// A first result with no remaining ids is returned as single. The run stops after two nulls in a row,
+// a continuation that returns the remaining set it was given, or after max continuations.
+async function rulingContinuations(ids, max, call, keep, logLine) {
+  let outstanding = [...ids]
+  let nullsInRow = 0
+  let stopped = false
+  let calls = 0
+  let first = null
+  for (let n = 0; n <= max; n++) {
+    if (n > 0) await decide(logLine(n, max, outstanding.length))
+    const given = outstanding
+    const result = await call(given, n, stopped)
+    calls++
+    if (!result) {
+      nullsInRow++
+      stopped = true
+      if (nullsInRow >= 2) break
+      continue
+    }
+    nullsInRow = 0
+    stopped = false
+    const remaining = Array.isArray(result.remaining) ? result.remaining.map(String) : []
+    if (n === 0 && !remaining.length) return { single: result, outstanding: [], done: true, calls }
+    if (n === 0) first = result
+    const decided = new Set(await keep(result, new Set(given)))
+    outstanding = given.filter(id => !decided.has(id))
+    if (!remaining.length) return { single: null, first, outstanding, done: !outstanding.length, calls }
+    if (n > 0 && remaining.length === given.length && given.every(id => remaining.includes(id))) break
+  }
+  return { single: null, first, outstanding, done: !outstanding.length, calls }
+}
+
 function partitionTriage(findings, verdicts) {
   const fix = []
   const disputes = []
@@ -1359,10 +1480,38 @@ function keepUnruled(partitioned, ruled) {
   }
 }
 
-function triageFindings(findings, context, label = 'triage') {
-  if (!findings.length) return Promise.resolve({ verdicts: [] })
-  return agentT('triage', `Triage every review finding against the current file:line before any fixer runs. Use ranged reads only, remain read-only, and decide whether the claim is real and worthwhile to fix. Return one verdict per finding and copy that finding's id into the verdict's id exactly. A confirmed LOW finding (real yes, worthIt true) is not fixed in this run; it is listed as a follow-up. Set promote true on a LOW finding only when it is a real defect (wrong output, crash, data loss or corruption, a security or permission gap, a broken user flow), and say why in why. Leave promote false for style, naming, cleanup, refactoring, docs or speculative issues. Findings: ${JSON.stringify(findings.map((finding, index) => ({ ...finding, id: triageId(index) })))}\n\n${diffSection(context)}`,
-    { label, phase: 'Review', schema: TRIAGE_SCHEMA, agentType: 'triage' })
+async function triageFindings(findings, context, label = 'triage') {
+  if (!findings.length) return { verdicts: [] }
+  const ids = findings.map((finding, index) => triageId(index))
+  const byId = new Map(findings.map((finding, index) => [ids[index], finding]))
+  const progressFile = `${PARAMS.runDir}/progress-triage-${label}-${progressHash([JSON.stringify(findings), diffSection(context)])}.jsonl`
+  const verdicts = new Map()
+  const call = (outstanding, n, stopped) => {
+    const earlier = stopped ? `${stoppedAgentText('triage agent', progressFile, 'copy its entry into verdicts')}\n\n` : ''
+    const prompt = `Triage every review finding against the current file:line before any fixer runs. Use ranged reads only, change no file except the progress file named below, and decide whether the claim is real and worthwhile to fix. Return one verdict per finding and copy that finding's id into the verdict's id exactly. A confirmed LOW finding (real yes, worthIt true) is not fixed in this run; it is listed as a follow-up. Set promote true on a LOW finding only when it is a real defect (wrong output, crash, data loss or corruption, a security or permission gap, a broken user flow), and say why in why. Leave promote false for style, naming, cleanup, refactoring, docs or speculative issues.
+${progressLineRule(progressFile, '"verdict"', n === 0)} On a TURN LIMIT NOTICE, return the verdicts you have and put the ids still without a verdict in remaining.
+${n > 0 ? `This continues an earlier triage: the findings below are the ones still without a verdict, with their original ids.\n` : ''}
+${earlier}Findings: ${JSON.stringify(outstanding.map(id => ({ ...byId.get(id), id })))}\n\n${diffSection(context)}`
+    return agentT('triage', prompt, { label: n ? `${label}-c${n}` : label, phase: 'Review', schema: TRIAGE_SCHEMA, agentType: 'triage', dryRunIds: outstanding })
+  }
+  const keep = async (result, given) => {
+    const decided = []
+    for (const verdict of result.verdicts || []) {
+      if (!given.has(verdict.id) || verdicts.has(verdict.id)) {
+        await decide(`${label}: dropped a verdict for ${String(verdict.id).slice(0, 200)}, which was not outstanding.`)
+        continue
+      }
+      verdicts.set(verdict.id, verdict)
+      decided.push(verdict.id)
+    }
+    return decided
+  }
+  const run = await rulingContinuations(ids, triageContinuations(findings.length), call, keep,
+    (n, max, left) => `${label}: triage continuation ${n} of ${max} (${left} findings left)`)
+  if (run.single) return run.single
+  if (!verdicts.size) return null
+  if (run.outstanding.length) await decide(`${label}: ${run.outstanding.length} finding(s) got no verdict before the triage agents stopped; they are treated as disputes.`)
+  return { verdicts: [...verdicts.values()] }
 }
 
 // A ruling matches by finding id first, then by file and line. Any decision other than drop
@@ -1486,13 +1635,64 @@ async function writeFollowups(items) {
 }
 
 // The applier gets only the decider's fix items, already verified, so it applies them without re-triage.
+// An applier that returns null or remaining ids is continued from its progress file; the result is always
+// FIX_SCHEMA-shaped, and ids still unapplied when continuations run out are listed under couldNotFix.
 async function fixAgent(items, context, label, threadFile, fixPhase, extra) {
   const { round, planPhase, diffStat, gateLabel } = extra
-  const spec = items.map(item => ({ id: findingKey(item), source: item.source || 'review', files: item.specFiles || [item.file].filter(Boolean), change: item.change || item.fix_hint, check: item.check || '', finding: { file: item.file, line: item.line, claim: item.claim } }))
+  const spec = items.map(item => ({ id: findingKey(item), source: item.source || 'review', ruling: item.ruling || null, files: item.specFiles || [item.file].filter(Boolean), change: item.change || item.fix_hint, check: item.check || '', finding: { file: item.file, line: item.line, claim: item.claim } }))
+  const ids = spec.map(entry => entry.id)
   const inputs = `FIX SPEC\n${JSON.stringify(spec)}\n\nDIFF STAT\n${diffStat || '(not reported)'}`
-  const result = await agentT('applier', `${planRef(planPhase)}\n\nApply only this verified fix spec in ${PARAMS.projectDir} (fix round ${round} of ${MAX_FIX_ROUNDS}). The fix decider already verified every item against current code: apply each change as written. Do not re-triage, re-check whether an item is real, or widen scope. Do not commit or ship. ${agentGateInstruction(gateLabel, 'notes')} Return one results[] entry per item with the same id and a concise reason saying what you changed or why you could not apply it, list unapplied ids under couldNotFix, and include the fix diff in diff.\n\n${inputs}`,
-    { label, phase: fixPhase, schema: FIX_SCHEMA, agentType: 'implementer' })
-  return result || null
+  const progressFile = `${PARAMS.runDir}/impl-progress-fix-${label}-${progressHash([inputs])}.jsonl`
+  const progress = `PROGRESS FILE: ${progressFile}. Unless this prompt has a ## Continuation section, start it empty as your first step, before anything else. Right after you handle each spec item, append one JSON line: {"id": "<spec id>", "status": "fixed" | "couldNotFix", "touchedFiles": [<paths>], "result": <its results[] entry>}. On a TURN LIMIT NOTICE, return what you applied and put the spec ids you did not handle in remaining.`
+  const prompt = `${planRef(planPhase)}\n\nApply only this verified fix spec in ${PARAMS.projectDir} (fix round ${round} of ${MAX_FIX_ROUNDS}). The fix decider already verified every item against current code: apply each change as written. Do not re-triage, re-check whether an item is real, or widen scope. If applying a fix as written would delete or weaken a production check or a rule the plan states, do not apply that item; list it in couldNotFix with the reason. A spec item with a ruling (apply or rescope) was decided by a human: apply it as written, and say in notes which check it weakens. Do not commit or ship. ${agentGateInstruction(gateLabel, 'notes')} Return one results[] entry per item with the same id and a concise reason saying what you changed or why you could not apply it, list unapplied ids under couldNotFix, and include the fix diff in diff.\n\n${progress}\n\n${inputs}`
+  const fixed = new Set()
+  const couldNotFix = new Set()
+  const touched = new Set()
+  const results = new Map()
+  const diffs = []
+  const notes = []
+  let pending = [...ids]
+  let calls = 0
+  const remainingOf = result => (Array.isArray(result && result.remaining) ? result.remaining.map(String) : []).filter(id => ids.includes(id))
+  const merged = () => ({
+    fixed: [...fixed], couldNotFix: [...couldNotFix].filter(id => !fixed.has(id)), touchedFiles: [...touched],
+    diff: diffs.join('\n'), notes: notes.join('\n'), results: [...results.values()],
+  })
+  return runWithContinuations('applier', prompt, { label, phase: fixPhase, schema: FIX_SCHEMA, agentType: 'implementer' }, {
+    callOpts: () => ({ dryRunIds: pending }),
+    accept: async result => {
+      calls++
+      if (!result) return
+      const remaining = new Set(remainingOf(result))
+      const handled = id => ids.includes(id) && !remaining.has(id)
+      for (const id of result.fixed || []) if (handled(id)) fixed.add(id)
+      for (const id of result.couldNotFix || []) if (handled(id)) couldNotFix.add(id)
+      for (const file of result.touchedFiles || []) touched.add(file)
+      for (const entry of result.results || []) if (handled(entry.id)) results.set(entry.id, entry)
+      if (result.diff) diffs.push(result.diff)
+      if (result.notes) notes.push(result.notes)
+      pending = remaining.size ? pending.filter(id => remaining.has(id)) : []
+    },
+    done: result => Boolean(result) && !remainingOf(result).length,
+    finish: result => (calls === 1 ? result : merged()),
+    limit: async () => {
+      await decide(`${label}: the fix applier stopped with ${pending.length} item(s) unapplied after ${MAX_IMPL_CONTINUATIONS} continuations; they stay open.`)
+      const reason = 'applier stopped at its turn limit'
+      for (const id of pending) {
+        couldNotFix.add(id)
+        results.set(id, { id, reason })
+        for (const file of spec.find(entry => entry.id === id).files) touched.add(file)
+      }
+      const result = merged()
+      return { ...result, notes: [result.notes, `${pending.length} item(s): ${reason}.`].filter(Boolean).join('\n') }
+    },
+    continuation: async (result, n) => {
+      await decide(`${label}: applier continuation ${n} of ${MAX_IMPL_CONTINUATIONS} (${result ? 'returned remaining ids' : 'null result'}, ${pending.length} item(s) left)`)
+      return `## Continuation (${n} of ${MAX_IMPL_CONTINUATIONS})
+
+An earlier applier stopped before finishing this fix spec. Read the progress file ${progressFile} and run \`git -C ${shellQuote(PARAMS.projectDir)} diff\`; items in the file are done. Do not start the progress file empty; append to it. Apply only these outstanding ids that the file does not list: ${JSON.stringify(pending)}. Return results for all spec items, copying earlier ones from the file, list in fixed and couldNotFix every spec item the file or your own work covers, and list in touchedFiles every path the file or your own work touched.`
+    },
+  })
 }
 
 function verifyFixes(items, fixResult, label = 'verify-review', recheckIds = []) {
@@ -1588,7 +1788,11 @@ function fixDiffStatCommand() {
   return `git -C ${repo} diff --stat "$(git -C ${repo} merge-base HEAD ${shellQuote(LAUNCH.baseRef)})"`
 }
 
-function deciderPrompt(round, open, gate, opts, history) {
+// run.ids holds the original D-ids of the open items; a continuation (run.continuation) gets only the
+// outstanding items, the rulings kept so far (run.earlier), and, after a stopped decider (run.stopped),
+// the rule to copy its saved progress lines.
+function deciderPrompt(round, open, gate, opts, history, run = {}) {
+  const ids = run.ids || open.map((item, index) => deciderId(index))
   const contract = (opts.context && opts.context.hasContract) || PLAN_FACTS.hasContract
     ? `the section ## Public API contract of ${PLAN}`
     : '(none declared)'
@@ -1606,12 +1810,17 @@ Return one items[] entry per open item, with the same id and source:
 - reject: current code proves the claim false; reason carries that evidence.
 - defer: the item is real but outside this plan's scope; reason says why.
 Put in cannotDecide every id whose evidence cannot support a decision. Rejected, deferred, and cannot-decide review items go to a human for a ruling; a gate item closes only when the gate passes. An item whose ruling is apply or rescope was decided by a human: its action is fix, using its fix_hint.
-Small-fix rule: when the whole fix set of this round is at most about 20 changed lines across at most 2 files and adds no new function or control flow, make those edits yourself, set applied=true, and fill apply with fixed, couldNotFix, touchedFiles, the diff of your edits (at most 12000 characters), notes, and one results[] entry per fix item with the same id and what you changed. Otherwise edit nothing, set applied=false, and set apply=null. Never edit code for an item you do not list with action fix.
-Respect the public API contract. Do not widen scope, redesign, commit, push, run tests or other checks, or delegate. Put what the next reader should know in notes.
-
+- A finding about a test (wrong assertion, missing case, bad setup) is fixed in the test. Never change production code only to make a test pass.
+- Never delete or weaken a production check, validation, guard, or a rule the plan states to clear a finding. If a finding conflicts with a plan rule, put its id in cannotDecide. An item with a human ruling (apply or rescope) is fixed as ruled; if that weakens a check, say so in notes.
+- When several items share one cause, decide the cause once and give every such item the same change.
+${run.continuation
+    ? 'This continues an earlier decider of this round: the open items below are the ones still without a ruling, with their original ids. Make no code edits: set applied=false and apply=null.'
+    : 'Small-fix rule: when the whole fix set of this round is at most about 20 changed lines across at most 2 files and adds no new function or control flow, make those edits yourself, set applied=true, and fill apply with fixed, couldNotFix, touchedFiles, the diff of your edits (at most 12000 characters), notes, and one results[] entry per fix item with the same id and what you changed. Edit code only after every open item has a ruling. Otherwise edit nothing, set applied=false, and set apply=null. Never edit code for an item you do not list with action fix.'}
+${run.progressFile ? `${progressLineRule(run.progressFile, '"item" | "cannotDecide"', !run.continuation && !run.stopped)}\nOn a TURN LIMIT NOTICE, return the decided items and put the undecided ids in remaining. If you made no code edits, set applied=false and apply=null; if you already made small-fix edits, set applied=true and fill apply with the edits made so far, listing the fix items you did not finish under couldNotFix.\n` : ''}Respect the public API contract. Do not widen scope, redesign, commit, push, run tests or other checks, or delegate. Put what the next reader should know in notes.
+${run.stopped ? `\n${stoppedAgentText('decider', run.progressFile, 'copy its entry into items (kind item) or its id into cannotDecide')}\n` : ''}
 OPEN ITEMS
-${JSON.stringify(open.map((item, index) => ({ id: deciderId(index), source: item.source, ruling: item.ruling || null, finding: item })))}
-
+${JSON.stringify(open.map((item, index) => ({ id: ids[index], source: item.source, ruling: item.ruling || null, finding: item })))}
+${run.earlier && run.earlier.length ? `\nEARLIER RULINGS THIS ROUND\n${JSON.stringify(run.earlier)}\n` : ''}
 GATE OUTPUT
 ${gateExcerpt}
 
@@ -1622,6 +1831,54 @@ RULINGS
 ${rulings.length ? JSON.stringify(rulings) : '(none)'}
 
 API CONTRACT: ${contract}`
+}
+
+// The round's decider, continued from its progress file when it returns remaining ids, returns null, or
+// stops at its turn cap. Every prompt uses the D-ids of the full open list. A single decider that answers
+// every item is returned unchanged; otherwise the merged spec lists ids still without a ruling in
+// undecided, or the result is null when nothing was kept.
+async function decideWithContinuations(round, open, gate, opts, history) {
+  const label = `decide-${opts.label}-${round}`
+  const ids = open.map((item, index) => deciderId(index))
+  const byId = new Map(open.map((item, index) => [ids[index], item]))
+  const progressFile = `${PARAMS.runDir}/progress-decide-${opts.label}-${round}-${progressHash([deciderPrompt(round, open, gate, opts, history)])}.jsonl`
+  const kept = new Map()
+  const cannot = new Set()
+  const notes = []
+  let diffStat = null
+  const call = (outstanding, n, stopped) => agentT('decider',
+    deciderPrompt(round, outstanding.map(id => byId.get(id)), gate, opts, history, { ids: outstanding, progressFile, continuation: n > 0, earlier: [...kept.values()], stopped }),
+    { label: n ? `${label}-c${n}` : label, phase: opts.phaseLabel, schema: FIX_SPEC_SCHEMA, agentType: 'judge', noOpusRetry: true, dryRunIds: outstanding })
+  const keep = async (spec, given) => {
+    if (spec.notes) notes.push(spec.notes)
+    if (diffStat === null && typeof spec.diffStat === 'string') diffStat = spec.diffStat
+    const decided = []
+    for (const id of spec.cannotDecide || []) {
+      if (!given.has(id) || cannot.has(id)) continue
+      cannot.add(id)
+      decided.push(id)
+    }
+    for (const entry of spec.items || []) {
+      if (!given.has(entry.id) || kept.has(entry.id)) {
+        await decide(`${opts.label} round ${round}: dropped a ruling for ${String(entry.id).slice(0, 200)}, which was not outstanding.`)
+        continue
+      }
+      if (cannot.has(entry.id)) continue
+      kept.set(entry.id, entry)
+      decided.push(entry.id)
+    }
+    return decided
+  }
+  const run = await rulingContinuations(ids, deciderContinuations(open.length), call, keep,
+    (n, max, left) => `${opts.label} round ${round}: decider continuation ${n} of ${max} (${left} items left)`)
+  if (run.single) return run.single
+  if (!kept.size && !cannot.size) return null
+  const single = run.calls === 1 ? run.first : null
+  return {
+    items: [...kept.values()], cannotDecide: [...cannot], notes: notes.join('\n'), diffStat: diffStat || '',
+    applied: single ? Boolean(single.applied) : false, apply: single ? (single.apply || null) : null,
+    ...(run.done ? {} : { undecided: run.outstanding }),
+  }
 }
 
 // One capped loop for gate failures and review findings. Each round a decider writes the fix
@@ -1687,8 +1944,7 @@ async function fixLoop(opts) {
     if (!reviewOpen.size && !gateOpen.length) break
     const before = { review: reviewOpen.size, gate: gateOpen.length }
     const open = [...gateOpen, ...reviewOpen.values()]
-    const spec = await agentT('decider', deciderPrompt(round, open, gate, opts, history),
-      { label: `decide-${label}-${round}`, phase: opts.phaseLabel, schema: FIX_SPEC_SCHEMA, agentType: 'judge' })
+    const spec = await decideWithContinuations(round, open, gate, opts, history)
     if (!spec) {
       reason = 'agent-null'
       await decide(`${label} round ${round}: the fix decider returned null; the loop stopped.`)
@@ -1725,8 +1981,10 @@ async function fixLoop(opts) {
       reviewOpen.delete(findingKey(item))
     }
     const listed = new Set((spec.items || []).map(entry => entry.id))
-    const unlisted = open.filter((item, index) => !listed.has(deciderId(index)) && !cannotDecide.has(deciderId(index)))
+    const undecided = new Set((spec.undecided || []).filter(id => openById.has(id)))
+    const unlisted = open.filter((item, index) => !listed.has(deciderId(index)) && !cannotDecide.has(deciderId(index)) && !undecided.has(deciderId(index)))
     if (unlisted.length) await decide(`${label} round ${round}: the decider left ${unlisted.length} open item(s) unlisted; they stay open.`)
+    if (undecided.size) await decide(`${label} round ${round}: ${undecided.size} item(s) got no ruling before the deciders stopped; they stay open for the next round.`)
     let fix = null
     let appliedBy = null
     if (spec.applied) {
@@ -1805,7 +2063,8 @@ async function fixLoop(opts) {
     })
     if (!reviewOpen.size && !gateOpen.length) break
     const reopened = [...reviewOpen.keys()].some(id => closedIds.has(id))
-    if (reopened || (reviewOpen.size >= before.review && gateOpen.length >= before.gate)) {
+    // Items the deciders did not reach get the next round, so unchanged counts are not a no-progress stop; a reopened item still is.
+    if (reopened || (!undecided.size && reviewOpen.size >= before.review && gateOpen.length >= before.gate)) {
       reason = 'no-progress'
       break
     }
