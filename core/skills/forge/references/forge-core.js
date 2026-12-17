@@ -910,7 +910,14 @@ function configuredGateEntry() {
     const configured = String(path).replace(/\\/g, '/').replace(/\/$/, '')
     if (project === configured || (configured.startsWith('~/') && project.endsWith(configured.slice(1)))) return entry || {}
   }
-  const projectName = project.split('/').pop() || ''
+  const parts = project.split('/')
+  const projectName = parts.pop() || ''
+  // A `<repo>-wt/<name>` worktree uses its repo's entry, checked before the name-prefix rule.
+  const parentName = parts.pop() || ''
+  for (const [path, entry] of Object.entries(entries)) {
+    const configuredName = String(path).replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() || ''
+    if (configuredName && parentName === `${configuredName}-wt`) return entry || {}
+  }
   for (const [path, entry] of Object.entries(entries)) {
     const configuredName = String(path).replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() || ''
     if (configuredName && projectName.startsWith(`${configuredName}-`)) return entry || {}
@@ -1636,7 +1643,7 @@ async function fixAgent(items, context, label, threadFile, fixPhase, extra) {
   const progressFile = `${PARAMS.runDir}/impl-progress-fix-${label}-${progressHash(ids)}.jsonl`
   const inputs = `FIX SPEC\n${JSON.stringify(spec)}\n\nDIFF STAT\n${diffStat || '(not reported)'}`
   const progress = `PROGRESS FILE: ${progressFile}. Start it empty, then right after you handle each spec item append one JSON line: {"id": "<spec id>", "status": "fixed" | "couldNotFix", "touchedFiles": [<paths>], "result": <its results[] entry>}. On a TURN LIMIT NOTICE, return what you applied and put the spec ids you did not handle in remaining.`
-  const prompt = `${planRef(planPhase)}\n\nApply only this verified fix spec in ${PARAMS.projectDir} (fix round ${round} of ${MAX_FIX_ROUNDS}). The fix decider already verified every item against current code: apply each change as written. Do not re-triage, re-check whether an item is real, or widen scope. Do not commit or ship. ${agentGateInstruction(gateLabel, 'notes')} Return one results[] entry per item with the same id and a concise reason saying what you changed or why you could not apply it, list unapplied ids under couldNotFix, and include the fix diff in diff.\n\n${progress}\n\n${inputs}`
+  const prompt = `${planRef(planPhase)}\n\nApply only this verified fix spec in ${PARAMS.projectDir} (fix round ${round} of ${MAX_FIX_ROUNDS}). The fix decider already verified every item against current code: apply each change as written. Do not re-triage, re-check whether an item is real, or widen scope. If applying a fix as written would delete or weaken a production check or a rule the plan states, do not apply that item; list it in couldNotFix with the reason. Do not commit or ship. ${agentGateInstruction(gateLabel, 'notes')} Return one results[] entry per item with the same id and a concise reason saying what you changed or why you could not apply it, list unapplied ids under couldNotFix, and include the fix diff in diff.\n\n${progress}\n\n${inputs}`
   const fixed = new Set()
   const couldNotFix = new Set()
   const touched = new Set()
@@ -1801,6 +1808,9 @@ Return one items[] entry per open item, with the same id and source:
 - reject: current code proves the claim false; reason carries that evidence.
 - defer: the item is real but outside this plan's scope; reason says why.
 Put in cannotDecide every id whose evidence cannot support a decision. Rejected, deferred, and cannot-decide review items go to a human for a ruling; a gate item closes only when the gate passes. An item whose ruling is apply or rescope was decided by a human: its action is fix, using its fix_hint.
+- A finding about a test (wrong assertion, missing case, bad setup) is fixed in the test. Never change production code only to make a test pass.
+- Never delete or weaken a production check, validation, guard, or a rule the plan states to clear a finding. If a finding conflicts with a plan rule, put its id in cannotDecide. An item with a human ruling (apply or rescope) is fixed as ruled; if that weakens a check, say so in notes.
+- When several items share one cause, decide the cause once and give every such item the same change.
 ${run.continuation
     ? 'This continues an earlier decider of this round: the open items below are the ones still without a ruling, with their original ids. Make no code edits: set applied=false and apply=null.'
     : 'Small-fix rule: when the whole fix set of this round is at most about 20 changed lines across at most 2 files and adds no new function or control flow, make those edits yourself, set applied=true, and fill apply with fixed, couldNotFix, touchedFiles, the diff of your edits (at most 12000 characters), notes, and one results[] entry per fix item with the same id and what you changed. Edit code only after every open item has a ruling. Otherwise edit nothing, set applied=false, and set apply=null. Never edit code for an item you do not list with action fix.'}

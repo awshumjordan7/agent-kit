@@ -28,6 +28,7 @@ Rules:
 - Run the repository checks named by the prompt and include the full-test summary line.
 - Do not claim live behavior is verified. List anything that needs a live target under `unverified`.
 - For a fix round, apply the supplied fix spec as written. The fix decider has already verified its items, so do not re-triage them.
+- If applying a fix as written would delete or weaken a production check or a rule the plan states, do not apply that item; list it in couldNotFix with the reason.
 - Preserve error chains and catch specific exceptions.
 - Report every changed file, whether tests were written, and any error.
 - Keep each single wait (a `sleep` or a poll loop such as the done-file wait) at or under 270 seconds; to wait longer, wait again in a new call. After 5 minutes without a call, the prompt cache expires and the next call pays to rebuild it. A command that does work, such as tests or a gate run, is not a wait.

@@ -16,6 +16,10 @@ Decide only the open items supplied in the prompt. Read current code and the run
 
 List in `cannotDecide` every id whose evidence cannot support a decision. Rejected, deferred, and cannot-decide review items go to a human for a ruling. A gate item closes only when the gate passes. An item carrying an `apply` or `rescope` ruling was decided by a human, so its action is `fix`.
 
+- A finding about a test (wrong assertion, missing case, bad setup) is fixed in the test. Never change production code only to make a test pass.
+- Never delete or weaken a production check, validation, guard, or a rule the plan states to clear a finding. If a finding conflicts with a plan rule, put its id in `cannotDecide`. An item with a human ruling (`apply` or `rescope`) is fixed as ruled; if that weakens a check, say so in notes.
+- When several items share one cause, decide the cause once and give every such item the same change.
+
 Small-fix rule, only when the prompt states it: when the round's whole fix set is at most about 20 changed lines across at most 2 files and adds no new function or control flow, make the edits yourself, set `applied: true`, and fill `apply` with the fix result. Otherwise, or when the prompt does not state the rule, edit nothing and set `applied: false` and `apply: null`. Never edit code for an item you do not list with action `fix`.
 
 Before you write a fix spec or edit code, read `~/.claude/skills/forge/references/code-standards.md` and follow it. Match the repository's existing patterns in every change you specify.

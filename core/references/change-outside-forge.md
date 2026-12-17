@@ -28,3 +28,13 @@ These steps apply to a main-session edit, a `worker` change, or an `implementer`
 6. **Ship confirm.** When the shipper returns `NEEDS_SHIP_CONFIRM`, ask "Ship without <what is missing>?". Only on
    yes, relaunch it with a new brief file that holds a `SHIP ANYWAY: "<the user's words>"` line. Briefs are not
    edited after a spawn, and ship-pr reads that line only from the brief.
+7. **Turn limits.** Every brief names an output or progress file that the agent writes early and updates as it
+   goes, or asks for a reply. A result that starts `PARTIAL (turn limit):` or "NOTE: this agent stopped at its
+   <N>-turn limit" is resumed once with SendMessage ("continue from where you stopped"); the agent keeps its
+   context and gets N more turns. Only after that, a fresh agent reads the stopped agent's file. In a Workflow
+   script, an `agent()` that returns null, returns `remaining`, or throws "without calling StructuredOutput" gets
+   one continuation agent with the same prompt plus the progress file path, never a rerun of the whole job. A
+   judge job gives each agent at most 4 items, a triage job at most 30 findings, each with its own rulings file.
+8. **Fix rounds.** After a fix round, a reviewer at effort medium re-checks only the findings that round fixed and
+   cannot add findings; never a new full review of the fix diff. At most 2 automatic fix rounds, then ask the
+   user. Before opening a PR, list rejected and split findings to the user.
