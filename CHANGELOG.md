@@ -4,6 +4,9 @@ One line per instruction change. A change adds its lines under today's `## YYYY-
 heading, creating it at the top if missing. Each line reads `- <paths or area>: <reason in one sentence>`.
 When a change fixes an inbox entry, cite it as `F-<n>.<h4>` in the CHANGELOG line: report_issue.py prints it when the entry is filed, and `python3 ~/.claude/scripts/inbox_status.py cite F-<n>` (or `list` and top15.md) prints it for an existing entry. The installer closes it with `inbox_status.py sync-changelog` once the change is installed. Older lines cite I-xxx and C-xxx ids, which map to no entry.
 
+## 2026-12-21
+- core/settings.fragment.json, README.md: Opus 5.6 gets its own `modelSettings` entry at xhigh, because Claude Code ignores the top-level `effortLevel` in user settings for Opus 5.5 and newer.
+
 ## 2026-12-16
 - core/hooks/context_guard.py, core/agents/*.md: a turn guard tells a kit subagent 12 and 4 turns before its maxTurns how many turns are left; the agent files say to save work and return a result marked `PARTIAL (turn limit):` (F-565.27a9).
 - core/agents/judge.md, core/agents/triage.md, core/agents/implementer.md, core/skills/forge/references/forge-core.js: the fix decider, triage and fix applier save progress to run-dir files; forge continues a stopped one with a fresh agent that reads the file, keeps what was decided, and scales continuations with the item count (F-565.27a9, F-566.19f4).

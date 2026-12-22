@@ -127,9 +127,10 @@ See [docs/profile.md](docs/profile.md) for profile fields and [docs/overlay.md](
 The local layer lives at `~/.ai-setup/local` and is never committed. Put machine-specific hooks, sounds, webhook
 URLs, and permission changes there.
 
-The kit's default session is Opus at xhigh effort. The reviewer, plan-reviewer and security-advisor agent files use
-Fable, so a user without Fable access sets `"model": "opus"` under `agents.reviewer`, `agents.plan-reviewer` and
-`agents.security-advisor` in the profile.
+The kit's default session is Opus at xhigh effort. xhigh is set per model version under `modelSettings`, so a new Opus
+version needs its own entry, and Opus 5.6 needs Claude Code 2.1.354 or later. The reviewer, plan-reviewer and
+security-advisor agent files use Fable, so a user without Fable access sets `"model": "opus"` under `agents.reviewer`,
+`agents.plan-reviewer` and `agents.security-advisor` in the profile.
 
 ## Forge lanes
 
